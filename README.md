@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo.png" alt="RayPacket Logo" width="96" height="96" />
+
 # RayPacket
 
 **Local-first, read-only solar inverter telemetry reader, analytics console, and lifetime archive.**

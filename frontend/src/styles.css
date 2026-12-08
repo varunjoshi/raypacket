@@ -100,12 +100,16 @@ code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--hv-radius);
-  background: var(--hv-accent-soft);
-  color: var(--hv-accent);
+  width: 36px;
+  height: 36px;
   flex-shrink: 0;
+}
+
+.hv-brand-logo {
+  width: 36px;
+  height: 36px;
+  display: block;
+  object-fit: contain;
 }
 
 .hv-brand-meta { display: flex; flex-direction: column; min-width: 0; }

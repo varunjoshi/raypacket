@@ -285,7 +285,11 @@ def create_handler(
                 return
 
             if path == "/favicon.ico":
-                self._send_bytes(FAVICON_SVG, "image/svg+xml")
+                ico_file = WEB_DIR / "favicon.ico"
+                if ico_file.is_file():
+                    self._send_file(ico_file)
+                else:
+                    self._send_bytes(FAVICON_SVG, "image/svg+xml")
                 return
 
             if path in ("/", "/index.html"):

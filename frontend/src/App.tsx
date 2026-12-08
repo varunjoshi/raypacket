@@ -515,8 +515,8 @@ export default function App() {
         <aside className="hv-rail" aria-label="Primary navigation">
           <div>
             <div className="hv-rail-head">
-              <span className="hv-brand-mark" aria-hidden="true">
-                <Sun size={18} />
+              <span className="hv-brand-mark">
+                <img src="/logo.png" alt="RayPacket" className="hv-brand-logo" />
               </span>
               <div className="hv-brand-meta">
                 <span className="hv-brand-name">{cfg?.site_name || "RayPacket"}</span>
