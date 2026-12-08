@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a bug in RayPacket (protocol, polling, charts, archive, or UI)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please remember to **redact your logger serial number, inverter serial number, and public IP** before submitting.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open RayPacket and go to '...'
+        2. Click '...'
+        3. See error
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport Protocol
+      options:
+        - Solarman V5 (Wi-Fi Stick, TCP 8899)
+        - Modbus TCP (TCP 502)
+        - Modbus RTU over TCP (RS485 Bridge)
+        - Demo Mode
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, browser, and inverter profile ID.
+      placeholder: "Windows 11 / Python 3.12 / Chrome / sofar_ktlx"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Error Output (Optional)
+      render: text

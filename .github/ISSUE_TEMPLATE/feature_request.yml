@@ -1,0 +1,20 @@
+name: Feature Request
+description: Suggest an improvement or new local-first capability for RayPacket
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the workflow or telemetry insight you need.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would like it to work (note that RayPacket stays strictly read-only and local-first).
+    validations:
+      required: true

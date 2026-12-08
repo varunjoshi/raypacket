@@ -1,0 +1,46 @@
+name: New Inverter Profile Request
+description: Request or submit a JSON register map for an inverter model
+title: "[Profile]: "
+labels: ["inverter-profile"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        RayPacket loads read-only inverter maps from `raypacket/profile_defs/*.json`. Share your inverter details and Register Probe output below (redact serial numbers).
+
+  - type: input
+    id: model
+    attributes:
+      label: Inverter Brand and Model
+      placeholder: "e.g. Sofar 8.8KTL-X / Deye SUN-5K-SG03LP1 / Solis S6-EH1P"
+    validations:
+      required: true
+
+  - type: input
+    id: logger
+    attributes:
+      label: Logger or Gateway Hardware
+      placeholder: "e.g. Solarman LSW-3, LSE-3, Waveshare RS485-to-ETH"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: fc
+    attributes:
+      label: Modbus Read Function Code
+      options:
+        - "0x03 (Holding Registers)"
+        - "0x04 (Input Registers)"
+        - "Both 0x03 and 0x04"
+        - "Not sure"
+    validations:
+      required: true
+
+  - type: textarea
+    id: registers
+    attributes:
+      label: Register Probe Output or Manual Reference
+      description: Paste register addresses, scaling factors, or a link to the public Modbus PDF / reference profile.
+      render: text
+    validations:
+      required: true
