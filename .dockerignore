@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.git/
+.gitignore
+.venv/
+venv/
+frontend/node_modules/
+data/
+tests/
+*.db
+*.csv
+*.ndjson
+README.md

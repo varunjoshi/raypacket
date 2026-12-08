@@ -1,0 +1,314 @@
+"""Background telemetry poller, demo curve seeder, and live register probe."""
+
+from __future__ import annotations
+
+import math
+import random
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+from .profiles import decode_profile_registers, generate_demo_registers, get_profile
+from .protocol import (
+    ProtocolError,
+    SolarmanV5Client,
+    build_modbus_read_request,
+    build_simulated_v5_reply,
+    build_solarman_v5_frame,
+    unwrap_solarman_v5_reply,
+)
+from .storage import ConfigStore, TelemetryStore
+
+
+class TelemetryPoller:
+    """Thread-safe polling engine with graceful error recovery and raw frame capture."""
+
+    def __init__(self, config_store: ConfigStore, telemetry_store: TelemetryStore) -> None:
+        self.config_store = config_store
+        self.telemetry_store = telemetry_store
+
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._started_at = time.monotonic()
+
+        self._running = False
+        self._state = "idle"
+        self._last_poll_at: str | None = None
+        self._last_error: str | None = None
+        self._last_latency_ms: float | None = None
+        self._consecutive_errors = 0
+        self._last_frames: list[dict[str, object]] = []
+
+    def is_configured(self, cfg: dict[str, object]) -> bool:
+        return bool(str(cfg.get("logger_ip", "")).strip()) and int(cfg.get("logger_serial", 0)) > 0
+
+    def start(self) -> None:
+        with self._lock:
+            if self._running:
+                return
+            self._stop_event.clear()
+            self._running = True
+            self._thread = threading.Thread(target=self._run_loop, name="raypacket-poller", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            if not self._running:
+                return
+            self._running = False
+            self._stop_event.set()
+            if self._state != "error":
+                self._state = "idle"
+
+    def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            self.poll_once()
+            cfg = self.config_store.get()
+            interval = max(3, int(cfg.get("poll_interval", 15)))
+            self._stop_event.wait(timeout=interval)
+
+    def seed_demo_history(self) -> int:
+        """Populate a realistic multi-day solar archive (marked is_simulated=1) when Demo Mode starts."""
+        cfg = self.config_store.get()
+        profile = get_profile(str(cfg.get("profile_id", "sofar_ktlx")))
+        now_local = datetime.now()
+        now_utc = datetime.now(timezone.utc)
+        inserted = 0
+
+        # Seed 6 prior days of daily summary points + recent 6-hour detailed curve
+        for days_ago in range(6, 0, -1):
+            day_scale = random.uniform(0.72, 1.0)
+            for step in range(8):
+                dt_local = (now_local - timedelta(days=days_ago)).replace(
+                    hour=8 + step, minute=0, second=0, microsecond=0
+                )
+                dt_utc = (now_utc - timedelta(days=days_ago)).replace(
+                    hour=8 + step, minute=0, second=0, microsecond=0
+                )
+                factor = math.sin(((step + 0.5) / 8.0) * math.pi) * day_scale
+                raw = generate_demo_registers(profile.id, solar_factor=factor)
+                decoded = decode_profile_registers(profile, raw)
+                self.telemetry_store.insert_reading(
+                    timestamp=dt_local.isoformat(timespec="seconds"),
+                    profile_id=profile.id,
+                    is_simulated=True,
+                    summary=decoded["summary"],  # type: ignore[arg-type]
+                    metrics=decoded["metrics"],  # type: ignore[arg-type]
+                    dt_utc=dt_utc,
+                )
+                inserted += 1
+
+        # Seed 36 points over the last 3 hours (every 5 minutes)
+        for i in range(36, 0, -1):
+            dt_local = now_local - timedelta(minutes=i * 5)
+            dt_utc = now_utc - timedelta(minutes=i * 5)
+            frac = (36 - i) / 36.0
+            cloud_dip = -0.18 if 14 <= i <= 18 else 0.0
+            factor = max(0.08, min(0.96, 0.25 + 0.68 * math.sin(frac * math.pi * 0.85) + cloud_dip))
+            raw = generate_demo_registers(profile.id, solar_factor=factor)
+            decoded = decode_profile_registers(profile, raw)
+            self.telemetry_store.insert_reading(
+                timestamp=dt_local.isoformat(timespec="seconds"),
+                profile_id=profile.id,
+                is_simulated=True,
+                summary=decoded["summary"],  # type: ignore[arg-type]
+                metrics=decoded["metrics"],  # type: ignore[arg-type]
+                dt_utc=dt_utc,
+            )
+            inserted += 1
+
+        return inserted
+
+    def poll_once(self) -> dict[str, object]:
+        """Execute a single read cycle (live TCP or Demo Mode) and archive the result."""
+        cfg = self.config_store.get()
+        profile = get_profile(str(cfg.get("profile_id", "sofar_ktlx")))
+        demo_mode = bool(cfg.get("demo_mode", False))
+        now_local = datetime.now()
+        now_utc = datetime.now(timezone.utc)
+        timestamp = now_local.isoformat(timespec="seconds")
+
+        if not demo_mode and not self.is_configured(cfg):
+            with self._lock:
+                self._state = "unconfigured"
+                self._last_error = "Configure your logger IP and 10-digit serial in Setup, or enable Demo Mode."
+            return {"ok": False, "error": self._last_error}
+
+        try:
+            raw_registers: dict[int, int] = {}
+            frames: list[dict[str, object]] = []
+            total_latency = 0.0
+
+            if demo_mode:
+                t0 = time.perf_counter()
+                raw_registers = generate_demo_registers(profile.id)
+                first_block = profile.blocks[0]
+                block_vals = [raw_registers.get(first_block.start + i, 0) for i in range(first_block.count)]
+                req_modbus = build_modbus_read_request(
+                    int(cfg.get("slave_id", 1)),
+                    first_block.function_code,
+                    first_block.start,
+                    first_block.count,
+                )
+                req_v5 = build_solarman_v5_frame(1000000001, req_modbus, sequence=1)
+                resp_v5 = build_simulated_v5_reply(
+                    1000000001,
+                    block_vals,
+                    slave_id=int(cfg.get("slave_id", 1)),
+                    function_code=first_block.function_code,
+                    sequence=1,
+                )
+                unwrap_solarman_v5_reply(resp_v5)
+                total_latency = round((time.perf_counter() - t0) * 1000, 1)
+                frames.append(
+                    {
+                        "block": f"0x{first_block.start:04X} ({first_block.count} regs)",
+                        "function_code": f"0x{first_block.function_code:02X}",
+                        "request_hex": req_v5.hex(" "),
+                        "response_hex": resp_v5.hex(" "),
+                        "latency_ms": total_latency,
+                    }
+                )
+            else:
+                client = SolarmanV5Client(
+                    host=str(cfg["logger_ip"]),
+                    serial_number=int(cfg["logger_serial"]),
+                    port=int(cfg.get("logger_port", 8899)),
+                    slave_id=int(cfg.get("slave_id", 1)),
+                    timeout=float(cfg.get("timeout_seconds", 5.0)),
+                )
+                for block in profile.blocks:
+                    result = client.read_registers(
+                        start_register=block.start,
+                        count=block.count,
+                        function_code=block.function_code,
+                    )
+                    raw_registers.update(result.registers)
+                    total_latency += result.latency_ms
+                    frames.append(
+                        {
+                            "block": f"0x{block.start:04X} ({block.count} regs)",
+                            "function_code": f"0x{block.function_code:02X}",
+                            "request_hex": result.request_hex,
+                            "response_hex": result.response_hex,
+                            "latency_ms": result.latency_ms,
+                        }
+                    )
+
+            decoded = decode_profile_registers(profile, raw_registers)
+            reading_id = self.telemetry_store.insert_reading(
+                timestamp=timestamp,
+                profile_id=profile.id,
+                is_simulated=demo_mode,
+                summary=decoded["summary"],  # type: ignore[arg-type]
+                metrics=decoded["metrics"],  # type: ignore[arg-type]
+                dt_utc=now_utc,
+            )
+
+            with self._lock:
+                self._state = "demo" if demo_mode else "connected"
+                self._last_poll_at = timestamp
+                self._last_error = None
+                self._last_latency_ms = round(total_latency, 1)
+                self._consecutive_errors = 0
+                self._last_frames = frames
+
+            return {
+                "ok": True,
+                "reading_id": reading_id,
+                "timestamp": timestamp,
+                "summary": decoded["summary"],
+                "metrics": decoded["metrics"],
+            }
+        except (ProtocolError, OSError, ValueError) as err:
+            with self._lock:
+                self._state = "error"
+                self._last_poll_at = timestamp
+                self._last_error = str(err)
+                self._consecutive_errors += 1
+            return {"ok": False, "error": str(err)}
+
+    def probe_registers(self, start_register: int, count: int, function_code: int = 0x03) -> dict[str, object]:
+        """Read an arbitrary register block for universal inverter register mapping."""
+        cfg = self.config_store.get()
+        demo_mode = bool(cfg.get("demo_mode", False))
+
+        if demo_mode:
+            profile = get_profile(str(cfg.get("profile_id", "sofar_ktlx")))
+            sim = generate_demo_registers(profile.id)
+            rows = []
+            for addr in range(start_register, start_register + count):
+                u16 = sim.get(addr, 0)
+                s16 = u16 - 0x10000 if u16 >= 0x8000 else u16
+                rows.append(
+                    {
+                        "address_hex": f"0x{addr:04X}",
+                        "address_dec": addr,
+                        "raw_hex": f"0x{u16:04X}",
+                        "u16": u16,
+                        "s16": s16,
+                        "div10": round(u16 / 10.0, 1),
+                        "div100": round(u16 / 100.0, 2),
+                    }
+                )
+            return {"ok": True, "simulated": True, "latency_ms": 0.4, "registers": rows}
+
+        if not self.is_configured(cfg):
+            return {
+                "ok": False,
+                "error": "Configure logger IP and serial number in Setup before probing live registers.",
+            }
+
+        try:
+            client = SolarmanV5Client(
+                host=str(cfg["logger_ip"]),
+                serial_number=int(cfg["logger_serial"]),
+                port=int(cfg.get("logger_port", 8899)),
+                slave_id=int(cfg.get("slave_id", 1)),
+                timeout=float(cfg.get("timeout_seconds", 5.0)),
+            )
+            result = client.read_registers(start_register, count, function_code=function_code)
+            rows = []
+            for addr in range(start_register, start_register + count):
+                u16 = result.registers.get(addr, 0)
+                s16 = u16 - 0x10000 if u16 >= 0x8000 else u16
+                rows.append(
+                    {
+                        "address_hex": f"0x{addr:04X}",
+                        "address_dec": addr,
+                        "raw_hex": f"0x{u16:04X}",
+                        "u16": u16,
+                        "s16": s16,
+                        "div10": round(u16 / 10.0, 1),
+                        "div100": round(u16 / 100.0, 2),
+                    }
+                )
+            return {
+                "ok": True,
+                "simulated": False,
+                "latency_ms": result.latency_ms,
+                "request_hex": result.request_hex,
+                "response_hex": result.response_hex,
+                "registers": rows,
+            }
+        except (ProtocolError, OSError, ValueError) as err:
+            return {"ok": False, "error": str(err)}
+
+    def get_status(self) -> dict[str, object]:
+        cfg = self.config_store.get()
+        with self._lock:
+            state = self._state
+            if not bool(cfg.get("demo_mode", False)) and not self.is_configured(cfg) and state == "idle":
+                state = "unconfigured"
+            return {
+                "running": self._running,
+                "state": state,
+                "configured": self.is_configured(cfg),
+                "uptime_seconds": int(time.monotonic() - self._started_at),
+                "last_poll_at": self._last_poll_at,
+                "last_error": self._last_error,
+                "last_latency_ms": self._last_latency_ms,
+                "consecutive_errors": self._consecutive_errors,
+                "last_frames": list(self._last_frames),
+            }

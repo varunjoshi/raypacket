@@ -1,0 +1,362 @@
+"""Local HTTP server providing the RayPacket web interface and JSON API."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+from datetime import datetime
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import APP_NAME, __version__
+from .analytics import compute_window_analytics, downsample_readings
+from .openui_lang import build_openui_telemetry_spec
+from .poller import TelemetryPoller
+from .profiles import list_profiles
+from .protocol import SolarmanV5Client, discover_loggers
+from .storage import ConfigStore, TelemetryStore
+
+WEB_DIR = Path(__file__).parent / "web"
+
+FAVICON_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    b'<rect width="32" height="32" rx="6" fill="#c2410c"/>'
+    b'<circle cx="16" cy="16" r="5" fill="none" stroke="#fff" stroke-width="2.4"/>'
+    b'<path d="M16 4v4M16 24v4M4 16h4M24 16h4" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>'
+    b"</svg>"
+)
+
+
+class RayPacketHTTPServer(ThreadingHTTPServer):
+    """Prevents silent SO_REUSEADDR port hijacking on Windows."""
+
+    allow_reuse_address = os.name != "nt"
+
+
+def create_handler(
+    config_store: ConfigStore,
+    telemetry_store: TelemetryStore,
+    poller: TelemetryPoller,
+):
+    class RayPacketHandler(BaseHTTPRequestHandler):
+        def _send_json(self, payload: object, status: int = HTTPStatus.OK) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_bytes(
+            self,
+            data: bytes,
+            content_type: str,
+            filename: str | None = None,
+        ) -> None:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            if filename:
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_file(self, file_path: Path) -> None:
+            if not file_path.is_file():
+                self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
+                return
+            mime, _ = mimetypes.guess_type(str(file_path))
+            content_type = mime or "application/octet-stream"
+            if content_type.startswith(("text/", "application/javascript")):
+                content_type += "; charset=utf-8"
+            data = file_path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _read_json_body(self, max_bytes: int = 10_000_000) -> dict[str, object]:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length <= 0:
+                return {}
+            if length > max_bytes:
+                raise ValueError("Request body exceeds maximum size.")
+            raw = self.rfile.read(length)
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise ValueError("Expected a JSON object.")
+            return parsed
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            if path == "/api/health":
+                st = poller.get_status()
+                self._send_json(
+                    {
+                        "status": "ok",
+                        "app": APP_NAME,
+                        "version": __version__,
+                        "poller_state": st["state"],
+                        "uptime_seconds": st["uptime_seconds"],
+                    }
+                )
+                return
+
+            if path == "/api/status":
+                cfg = config_store.get()
+                include_demo = bool(cfg.get("demo_mode", False)) or (qs.get("include_demo", ["0"])[0] == "1")
+                self._send_json(
+                    {
+                        "app": APP_NAME,
+                        "version": __version__,
+                        "config": cfg,
+                        "poller": poller.get_status(),
+                        "latest": telemetry_store.get_latest(include_demo=include_demo),
+                        "archive": telemetry_store.get_archive_health(include_demo=include_demo),
+                        "profiles": list_profiles(),
+                    }
+                )
+                return
+
+            if path == "/api/history":
+                cfg = config_store.get()
+                range_key = qs.get("range", ["24h"])[0]
+                granularity = qs.get("granularity", ["raw"])[0]
+                include_demo = bool(cfg.get("demo_mode", False)) or (qs.get("include_demo", ["0"])[0] == "1")
+                rows = telemetry_store.get_history(range_key=range_key, include_demo=include_demo)
+                analytics = compute_window_analytics(rows, cfg)
+                series = downsample_readings(rows, granularity=granularity)
+                self._send_json(
+                    {
+                        "range": range_key,
+                        "granularity": granularity,
+                        "include_demo": include_demo,
+                        "readings": series,
+                        "analytics": analytics,
+                    }
+                )
+                return
+
+            if path == "/api/daily":
+                cfg = config_store.get()
+                raw_days = qs.get("days", ["30"])[0]
+                days = None if raw_days == "all" else max(1, int(raw_days))
+                include_demo = bool(cfg.get("demo_mode", False)) or (qs.get("include_demo", ["0"])[0] == "1")
+                rollups = telemetry_store.get_daily_rollups(days=days, include_demo=include_demo)
+                self._send_json({"days": raw_days, "rollups": rollups})
+                return
+
+            if path == "/api/openui/spec":
+                cfg = config_store.get()
+                range_key = qs.get("range", ["24h"])[0]
+                query = qs.get("q", [""])[0]
+                include_demo = bool(cfg.get("demo_mode", False)) or (qs.get("include_demo", ["0"])[0] == "1")
+                latest = telemetry_store.get_latest(include_demo=include_demo)
+                rows = telemetry_store.get_history(range_key=range_key, include_demo=include_demo)
+                analytics = compute_window_analytics(rows, cfg)
+                rollups = telemetry_store.get_daily_rollups(days=30, include_demo=include_demo)
+                archive = telemetry_store.get_archive_health(include_demo=include_demo)
+                res = build_openui_telemetry_spec(
+                    config=cfg,
+                    latest=latest,
+                    history=rows,
+                    analytics=analytics,
+                    daily_rollups=rollups,
+                    archive=archive,
+                    range_key=range_key,
+                    query=query,
+                )
+                self._send_json({"range": range_key, "query": query, **res})
+                return
+
+            if path == "/api/export.csv":
+                cfg = config_store.get()
+                range_key = qs.get("range", ["all"])[0]
+                granularity = qs.get("granularity", ["raw"])[0]
+                include_demo = bool(cfg.get("demo_mode", False)) or (qs.get("include_demo", ["0"])[0] == "1")
+                csv_bytes = telemetry_store.export_csv(
+                    range_key=range_key, granularity=granularity, include_demo=include_demo
+                ).encode("utf-8")
+                stamp = datetime.now().strftime("%Y%m%d")
+                self._send_bytes(
+                    csv_bytes,
+                    "text/csv; charset=utf-8",
+                    filename=f"raypacket_{granularity}_{range_key}_{stamp}.csv",
+                )
+                return
+
+            if path == "/api/export.ndjson":
+                cfg = config_store.get()
+                range_key = qs.get("range", ["all"])[0]
+                include_demo = bool(cfg.get("demo_mode", False)) or (qs.get("include_demo", ["0"])[0] == "1")
+                ndjson_bytes = telemetry_store.export_ndjson(
+                    range_key=range_key, include_demo=include_demo
+                ).encode("utf-8")
+                stamp = datetime.now().strftime("%Y%m%d")
+                self._send_bytes(
+                    ndjson_bytes,
+                    "application/x-ndjson; charset=utf-8",
+                    filename=f"raypacket_{range_key}_{stamp}.ndjson",
+                )
+                return
+
+            if path == "/api/backup.db":
+                db_bytes = telemetry_store.create_sqlite_backup_bytes()
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                self._send_bytes(
+                    db_bytes,
+                    "application/vnd.sqlite3",
+                    filename=f"raypacket_backup_{stamp}.db",
+                )
+                return
+
+            if path == "/favicon.ico":
+                self._send_bytes(FAVICON_SVG, "image/svg+xml")
+                return
+
+            if path in ("/", "/index.html"):
+                index_file = WEB_DIR / "index.html"
+                if index_file.is_file():
+                    self._send_file(index_file)
+                else:
+                    fallback = (
+                        b"<!DOCTYPE html><html><head><meta charset='utf-8'><title>RayPacket</title></head>"
+                        b"<body style='font-family:sans-serif;padding:2rem;max-width:640px;margin:auto'>"
+                        b"<h1>RayPacket Backend Running</h1>"
+                        b"<p>The web UI bundle has not been built yet. Run:</p>"
+                        b"<pre>npm install --prefix frontend\nnpm run build --prefix frontend</pre>"
+                        b"<p>Then reload this page (or use <code>docker compose up -d --build</code>).</p>"
+                        b"</body></html>"
+                    )
+                    self._send_bytes(fallback, "text/html; charset=utf-8")
+                return
+
+            rel = path.lstrip("/")
+            candidate = (WEB_DIR / rel).resolve()
+            if WEB_DIR.resolve() in candidate.parents and candidate.is_file():
+                self._send_file(candidate)
+                return
+
+            self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            try:
+                body = self._read_json_body()
+            except (ValueError, json.JSONDecodeError) as err:
+                self._send_json({"ok": False, "error": str(err)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/config":
+                try:
+                    updated = config_store.update(body)
+                    self._send_json({"ok": True, "config": updated})
+                except ValueError as err:
+                    self._send_json({"ok": False, "error": str(err)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/test-connection":
+                host = str(body.get("logger_ip", "")).strip()
+                port = int(body.get("logger_port", 8899))
+                timeout = float(body.get("timeout_seconds", 3.0))
+                if not host:
+                    self._send_json(
+                        {"ok": False, "error": "Enter a logger IP address first."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                client = SolarmanV5Client(host=host, serial_number=1, port=port, timeout=timeout)
+                result = client.test_connection()
+                self._send_json({"ok": True, **result})
+                return
+
+            if path == "/api/discover":
+                include_tcp = bool(body.get("include_tcp_scan", True))
+                result = discover_loggers(include_tcp_scan=include_tcp)
+                self._send_json({"ok": True, **result})
+                return
+
+            if path == "/api/poll/start":
+                poller.start()
+                self._send_json({"ok": True, "poller": poller.get_status()})
+                return
+
+            if path == "/api/poll/stop":
+                poller.stop()
+                self._send_json({"ok": True, "poller": poller.get_status()})
+                return
+
+            if path == "/api/poll/once":
+                result = poller.poll_once()
+                self._send_json(result)
+                return
+
+            if path == "/api/demo/seed":
+                config_store.update({"demo_mode": True})
+                inserted = poller.seed_demo_history()
+                poller.poll_once()
+                poller.start()
+                self._send_json({"ok": True, "seeded": inserted})
+                return
+
+            if path == "/api/probe":
+                try:
+                    start_reg = int(str(body.get("start_register", "0x0000")).strip(), 0)
+                    count = int(body.get("count", 16))
+                    fc = int(str(body.get("function_code", "0x03")).strip(), 0)
+                    result = poller.probe_registers(start_register=start_reg, count=count, function_code=fc)
+                    self._send_json(result)
+                except ValueError as err:
+                    self._send_json({"ok": False, "error": str(err)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/import":
+                try:
+                    fmt = str(body.get("format", "csv")).strip()
+                    content = str(body.get("content", ""))
+                    if not content.strip():
+                        raise ValueError("Archive file is empty.")
+                    res = telemetry_store.import_records(fmt=fmt, content=content)
+                    self._send_json({"ok": True, **res})
+                except (ValueError, json.JSONDecodeError) as err:
+                    self._send_json({"ok": False, "error": str(err)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/archive/vacuum":
+                res = telemetry_store.vacuum()
+                self._send_json({"ok": True, **res})
+                return
+
+            if path == "/api/data/clear":
+                only_demo = bool(body.get("only_demo", True))
+                deleted = telemetry_store.clear_readings(only_demo=only_demo)
+                self._send_json({"ok": True, "deleted": deleted})
+                return
+
+            self._send_json({"ok": False, "error": "Unknown endpoint"}, status=HTTPStatus.NOT_FOUND)
+
+        def log_message(self, format: str, *args) -> None:
+            pass
+
+    return RayPacketHandler
+
+
+def create_server(host: str, port: int, data_dir: Path) -> tuple[ThreadingHTTPServer, TelemetryPoller]:
+    config_store = ConfigStore(data_dir / "config.json")
+    telemetry_store = TelemetryStore(data_dir / "raypacket.db")
+    poller = TelemetryPoller(config_store, telemetry_store)
+    handler_cls = create_handler(config_store, telemetry_store, poller)
+    server = RayPacketHTTPServer((host, port), handler_cls)
+    return server, poller

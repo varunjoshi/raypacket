@@ -1,0 +1,18 @@
+services:
+  raypacket:
+    build: .
+    image: raypacket:latest
+    container_name: raypacket
+    restart: unless-stopped
+    # On Linux hosts, uncomment `network_mode: host` to allow UDP 48899 LAN auto-discovery.
+    # On Windows / macOS Docker Desktop, keep the port mapping below and enter your logger IP in Setup.
+    # network_mode: host
+    ports:
+      - "8080:8080"
+    environment:
+      RAYPACKET_HOST: "0.0.0.0"
+      RAYPACKET_PORT: "8080"
+      RAYPACKET_DATA_DIR: "/data"
+      TZ: "UTC"
+    volumes:
+      - ./data:/data
