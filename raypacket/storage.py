@@ -1,4 +1,4 @@
-"""Local JSON configuration and lifetime SQLite telemetry archive with rollups and export/import."""
+"""Local JSON configuration and lifetime SQLite telemetry archive with rollups, reports, and export/import."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import sqlite3
 import tempfile
 import threading
 from collections.abc import Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -20,6 +20,7 @@ DEFAULT_CONFIG: dict[str, object] = {
     "logger_ip": "",
     "logger_port": 8899,
     "logger_serial": 0,
+    "inverter_sn": "",
     "slave_id": 1,
     "profile_id": "sofar_ktlx",
     "poll_interval": 15,
@@ -29,6 +30,9 @@ DEFAULT_CONFIG: dict[str, object] = {
     "nominal_grid_hz": 50.0,
     "latitude": "",
     "longitude": "",
+    "install_date": "",
+    "co2_factor_kg_per_kwh": 0.71,
+    "tree_co2_kg_per_year": 21.77,
     "demo_mode": False,
 }
 
@@ -74,6 +78,8 @@ class ConfigStore:
             if "logger_serial" in updates:
                 raw_sn = str(updates["logger_serial"]).strip()
                 cfg["logger_serial"] = int(raw_sn) if raw_sn.isdigit() else 0
+            if "inverter_sn" in updates:
+                cfg["inverter_sn"] = str(updates["inverter_sn"]).strip()[:40]
             if "slave_id" in updates:
                 sid = int(updates["slave_id"])
                 if not (1 <= sid <= 247):
@@ -111,6 +117,21 @@ class ConfigStore:
                     if not (-180.0 <= lon_v <= 180.0):
                         raise ValueError("longitude must be between -180 and 180.")
                     cfg["longitude"] = round(lon_v, 5)
+            if "install_date" in updates:
+                raw_dt = str(updates["install_date"]).strip()
+                if raw_dt == "":
+                    cfg["install_date"] = ""
+                else:
+                    date.fromisoformat(raw_dt)
+                    cfg["install_date"] = raw_dt
+            if "co2_factor_kg_per_kwh" in updates:
+                raw_co2 = str(updates["co2_factor_kg_per_kwh"]).strip()
+                if raw_co2:
+                    cfg["co2_factor_kg_per_kwh"] = max(0.01, min(2.0, round(float(raw_co2), 3)))
+            if "tree_co2_kg_per_year" in updates:
+                raw_tree = str(updates["tree_co2_kg_per_year"]).strip()
+                if raw_tree:
+                    cfg["tree_co2_kg_per_year"] = max(1.0, min(200.0, round(float(raw_tree), 2)))
             if "demo_mode" in updates:
                 cfg["demo_mode"] = bool(updates["demo_mode"])
 
@@ -131,7 +152,7 @@ RANGE_DELTAS: dict[str, timedelta | None] = {
 
 
 class TelemetryStore:
-    """Thread-safe lifetime SQLite archive with automatic daily rollups, backup, and import."""
+    """Thread-safe lifetime SQLite archive with auto-migration, daily rollups, reports, and export/import."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -148,6 +169,12 @@ class TelemetryStore:
                 yield conn
         finally:
             conn.close()
+
+    def _ensure_columns(self, conn: sqlite3.Connection, table: str, columns: list[tuple[str, str]]) -> None:
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for col_name, col_def in columns:
+            if col_name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
 
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
@@ -172,16 +199,37 @@ class TelemetryStore:
                     pv2_v REAL NOT NULL DEFAULT 0,
                     pv2_a REAL NOT NULL DEFAULT 0,
                     efficiency_pct REAL NOT NULL DEFAULT 0,
+                    load_w REAL NOT NULL DEFAULT 0,
+                    feed_in_w REAL NOT NULL DEFAULT 0,
+                    purchase_w REAL NOT NULL DEFAULT 0,
                     daily_kwh REAL NOT NULL DEFAULT 0,
+                    daily_purchase_kwh REAL NOT NULL DEFAULT 0,
+                    daily_feed_in_kwh REAL NOT NULL DEFAULT 0,
+                    daily_consumption_kwh REAL NOT NULL DEFAULT 0,
                     total_kwh REAL NOT NULL DEFAULT 0,
                     grid_v REAL NOT NULL DEFAULT 0,
                     grid_hz REAL NOT NULL DEFAULT 0,
                     grid_a REAL NOT NULL DEFAULT 0,
                     temp_c REAL NOT NULL DEFAULT 0,
                     state TEXT NOT NULL DEFAULT '',
+                    has_meter INTEGER NOT NULL DEFAULT 0,
                     metrics_json TEXT NOT NULL DEFAULT '[]'
                 )
                 """
+            )
+            # Non-destructive migration for v1.0 databases
+            self._ensure_columns(
+                conn,
+                "readings",
+                [
+                    ("load_w", "REAL NOT NULL DEFAULT 0"),
+                    ("feed_in_w", "REAL NOT NULL DEFAULT 0"),
+                    ("purchase_w", "REAL NOT NULL DEFAULT 0"),
+                    ("daily_purchase_kwh", "REAL NOT NULL DEFAULT 0"),
+                    ("daily_feed_in_kwh", "REAL NOT NULL DEFAULT 0"),
+                    ("daily_consumption_kwh", "REAL NOT NULL DEFAULT 0"),
+                    ("has_meter", "INTEGER NOT NULL DEFAULT 0"),
+                ],
             )
             conn.execute(
                 """
@@ -202,6 +250,9 @@ class TelemetryStore:
                     is_simulated INTEGER NOT NULL DEFAULT 0,
                     samples INTEGER NOT NULL DEFAULT 0,
                     energy_kwh REAL NOT NULL DEFAULT 0,
+                    purchase_kwh REAL NOT NULL DEFAULT 0,
+                    feed_in_kwh REAL NOT NULL DEFAULT 0,
+                    consumption_kwh REAL NOT NULL DEFAULT 0,
                     peak_power_w REAL NOT NULL DEFAULT 0,
                     avg_power_w REAL NOT NULL DEFAULT 0,
                     min_grid_v REAL NOT NULL DEFAULT 0,
@@ -214,6 +265,15 @@ class TelemetryStore:
                 )
                 """
             )
+            self._ensure_columns(
+                conn,
+                "daily_summary",
+                [
+                    ("purchase_kwh", "REAL NOT NULL DEFAULT 0"),
+                    ("feed_in_kwh", "REAL NOT NULL DEFAULT 0"),
+                    ("consumption_kwh", "REAL NOT NULL DEFAULT 0"),
+                ],
+            )
 
     def _refresh_daily_rollup(self, conn: sqlite3.Connection, date_local: str, is_sim_int: int) -> None:
         row = conn.execute(
@@ -221,6 +281,9 @@ class TelemetryStore:
             SELECT
                 COUNT(*) AS samples,
                 COALESCE(MAX(daily_kwh), 0) AS energy_kwh,
+                COALESCE(MAX(daily_purchase_kwh), 0) AS purchase_kwh,
+                COALESCE(MAX(daily_feed_in_kwh), 0) AS feed_in_kwh,
+                COALESCE(MAX(daily_consumption_kwh), 0) AS consumption_kwh,
                 COALESCE(MAX(power_w), 0) AS peak_power_w,
                 COALESCE(AVG(power_w), 0) AS avg_power_w,
                 COALESCE(MIN(NULLIF(grid_v, 0)), 0) AS min_grid_v,
@@ -243,12 +306,16 @@ class TelemetryStore:
         conn.execute(
             """
             INSERT INTO daily_summary (
-                date_local, is_simulated, samples, energy_kwh, peak_power_w, avg_power_w,
-                min_grid_v, max_grid_v, avg_temp_c, max_temp_c, avg_efficiency_pct, total_kwh_end
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                date_local, is_simulated, samples, energy_kwh, purchase_kwh, feed_in_kwh, consumption_kwh,
+                peak_power_w, avg_power_w, min_grid_v, max_grid_v, avg_temp_c, max_temp_c,
+                avg_efficiency_pct, total_kwh_end
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(date_local, is_simulated) DO UPDATE SET
                 samples = excluded.samples,
                 energy_kwh = excluded.energy_kwh,
+                purchase_kwh = excluded.purchase_kwh,
+                feed_in_kwh = excluded.feed_in_kwh,
+                consumption_kwh = excluded.consumption_kwh,
                 peak_power_w = excluded.peak_power_w,
                 avg_power_w = excluded.avg_power_w,
                 min_grid_v = excluded.min_grid_v,
@@ -263,6 +330,9 @@ class TelemetryStore:
                 is_sim_int,
                 int(row["samples"]),
                 round(float(row["energy_kwh"]), 3),
+                round(float(row["purchase_kwh"]), 3),
+                round(float(row["feed_in_kwh"]), 3),
+                round(float(row["consumption_kwh"]), 3),
                 round(float(row["peak_power_w"]), 1),
                 round(float(row["avg_power_w"]), 1),
                 round(float(row["min_grid_v"]), 1),
@@ -296,9 +366,10 @@ class TelemetryStore:
                 INSERT OR REPLACE INTO readings (
                     timestamp, ts_utc, ts_epoch, date_local, profile_id, is_simulated,
                     power_w, dc_power_w, pv1_w, pv2_w, pv1_v, pv1_a, pv2_v, pv2_a,
-                    efficiency_pct, daily_kwh, total_kwh, grid_v, grid_hz, grid_a,
-                    temp_c, state, metrics_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    efficiency_pct, load_w, feed_in_w, purchase_w,
+                    daily_kwh, daily_purchase_kwh, daily_feed_in_kwh, daily_consumption_kwh,
+                    total_kwh, grid_v, grid_hz, grid_a, temp_c, state, has_meter, metrics_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     timestamp,
@@ -316,13 +387,20 @@ class TelemetryStore:
                     float(summary.get("pv2_v", 0.0)),
                     float(summary.get("pv2_a", 0.0)),
                     float(summary.get("efficiency_pct", 0.0)),
+                    float(summary.get("load_w", 0.0)),
+                    float(summary.get("feed_in_w", 0.0)),
+                    float(summary.get("purchase_w", 0.0)),
                     float(summary.get("daily_kwh", 0.0)),
+                    float(summary.get("daily_purchase_kwh", 0.0)),
+                    float(summary.get("daily_feed_in_kwh", 0.0)),
+                    float(summary.get("daily_consumption_kwh", 0.0)),
                     float(summary.get("total_kwh", 0.0)),
                     float(summary.get("grid_v", 0.0)),
                     float(summary.get("grid_hz", 0.0)),
                     float(summary.get("grid_a", 0.0)),
                     float(summary.get("temp_c", 0.0)),
                     str(summary.get("state", "")),
+                    1 if summary.get("has_meter") else 0,
                     json.dumps(metrics),
                 ),
             )
@@ -348,13 +426,20 @@ class TelemetryStore:
                 "pv2_v": row["pv2_v"],
                 "pv2_a": row["pv2_a"],
                 "efficiency_pct": row["efficiency_pct"],
+                "load_w": row["load_w"],
+                "feed_in_w": row["feed_in_w"],
+                "purchase_w": row["purchase_w"],
                 "daily_kwh": row["daily_kwh"],
+                "daily_purchase_kwh": row["daily_purchase_kwh"],
+                "daily_feed_in_kwh": row["daily_feed_in_kwh"],
+                "daily_consumption_kwh": row["daily_consumption_kwh"],
                 "total_kwh": row["total_kwh"],
                 "grid_v": row["grid_v"],
                 "grid_hz": row["grid_hz"],
                 "grid_a": row["grid_a"],
                 "temp_c": row["temp_c"],
                 "state": row["state"],
+                "has_meter": bool(row["has_meter"]),
             },
             "metrics": json.loads(row["metrics_json"]),
         }
@@ -413,6 +498,9 @@ class TelemetryStore:
                     date_local,
                     SUM(samples) AS samples,
                     MAX(energy_kwh) AS energy_kwh,
+                    MAX(purchase_kwh) AS purchase_kwh,
+                    MAX(feed_in_kwh) AS feed_in_kwh,
+                    MAX(consumption_kwh) AS consumption_kwh,
                     MAX(peak_power_w) AS peak_power_w,
                     AVG(avg_power_w) AS avg_power_w,
                     MIN(NULLIF(min_grid_v, 0)) AS min_grid_v,
@@ -434,6 +522,9 @@ class TelemetryStore:
                 "date": r["date_local"],
                 "samples": int(r["samples"] or 0),
                 "energy_kwh": round(float(r["energy_kwh"] or 0.0), 2),
+                "purchase_kwh": round(float(r["purchase_kwh"] or 0.0), 2),
+                "feed_in_kwh": round(float(r["feed_in_kwh"] or 0.0), 2),
+                "consumption_kwh": round(float(r["consumption_kwh"] or 0.0), 2),
                 "peak_power_w": round(float(r["peak_power_w"] or 0.0), 1),
                 "avg_power_w": round(float(r["avg_power_w"] or 0.0), 1),
                 "min_grid_v": round(float(r["min_grid_v"] or 0.0), 1),
@@ -445,6 +536,268 @@ class TelemetryStore:
             }
             for r in rows
         ]
+
+    def get_operation_stats(self, config: dict[str, object], include_demo: bool = False) -> dict[str, object]:
+        """Compute running days, lifetime production in MWh, CO2 reduction, and equivalent trees."""
+        co2_factor = float(config.get("co2_factor_kg_per_kwh", 0.71) or 0.71)
+        tree_factor = float(config.get("tree_co2_kg_per_year", 21.77) or 21.77)
+        install_date_str = str(config.get("install_date") or "").strip()
+
+        where = "" if include_demo else "WHERE is_simulated = 0"
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT
+                    COUNT(DISTINCT date_local) AS active_days,
+                    COALESCE(MAX(total_kwh_end), 0) AS max_total_kwh,
+                    COALESCE(SUM(energy_kwh), 0) AS sum_daily_kwh,
+                    MIN(date_local) AS first_date
+                FROM daily_summary
+                {where}
+                """
+            ).fetchone()
+
+        active_days = int(row["active_days"] or 0) if row else 0
+        running_days = active_days
+        if install_date_str:
+            try:
+                inst = date.fromisoformat(install_date_str)
+                running_days = max(active_days, (date.today() - inst).days + 1)
+            except ValueError:
+                pass
+
+        max_total_kwh = float(row["max_total_kwh"] or 0.0) if row else 0.0
+        sum_daily_kwh = float(row["sum_daily_kwh"] or 0.0) if row else 0.0
+        total_kwh = max(max_total_kwh, sum_daily_kwh)
+        total_mwh = round(total_kwh / 1000.0, 3)
+        co2_kg = round(total_kwh * co2_factor, 1)
+        co2_tons = round(co2_kg / 1000.0, 3)
+        trees_planted = round(co2_kg / max(tree_factor, 1.0), 1)
+
+        return {
+            "running_days": running_days,
+            "active_days": active_days,
+            "total_production_kwh": round(total_kwh, 2),
+            "total_production_mwh": total_mwh,
+            "co2_reduction_kg": co2_kg,
+            "co2_reduction_tons": co2_tons,
+            "trees_planted": trees_planted,
+            "co2_factor_kg_per_kwh": co2_factor,
+            "first_recorded_date": row["first_date"] if row else None,
+        }
+
+    def get_report_data(
+        self,
+        mode: str = "day",
+        ref_date: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        include_demo: bool = False,
+    ) -> dict[str, object]:
+        """Flexible period report across Day, Month, Year, Total, and Custom X->Y cycles."""
+        today = date.today()
+        mode_clean = mode.lower().strip()
+        if mode_clean not in ("day", "month", "year", "total", "custom"):
+            mode_clean = "day"
+
+        sim_clause = "" if include_demo else "AND is_simulated = 0"
+        sim_where = "" if include_demo else "WHERE is_simulated = 0"
+
+        series: list[dict[str, object]] = []
+        unit = "kWh"
+        chart_type = "bar"
+        period_label = ""
+        totals = {
+            "production_kwh": 0.0,
+            "consumption_kwh": 0.0,
+            "feed_in_kwh": 0.0,
+            "purchase_kwh": 0.0,
+        }
+
+        with self._lock, self._connect() as conn:
+            if mode_clean == "day":
+                target_day = ref_date[:10] if ref_date else today.isoformat()
+                period_label = target_day
+                unit = "W"
+                chart_type = "area"
+                rows = conn.execute(
+                    f"""
+                    SELECT timestamp, power_w, load_w, feed_in_w, purchase_w,
+                           daily_kwh, daily_consumption_kwh, daily_feed_in_kwh, daily_purchase_kwh
+                    FROM readings
+                    WHERE date_local = ? {sim_clause}
+                    ORDER BY ts_epoch ASC
+                    """,
+                    (target_day,),
+                ).fetchall()
+                step = max(1, len(rows) // 60)
+                sampled = rows[::step] if rows else []
+                if rows and sampled[-1] is not rows[-1]:
+                    sampled.append(rows[-1])
+                for r in sampled:
+                    series.append(
+                        {
+                            "label": r["timestamp"][11:16],
+                            "solar": round(float(r["power_w"] or 0.0), 1),
+                            "consumption": round(float(r["load_w"] or 0.0), 1),
+                            "feed_in": round(float(r["feed_in_w"] or 0.0), 1),
+                            "purchase": round(float(r["purchase_w"] or 0.0), 1),
+                        }
+                    )
+                if rows:
+                    totals = {
+                        "production_kwh": round(max(float(r["daily_kwh"] or 0.0) for r in rows), 2),
+                        "consumption_kwh": round(max(float(r["daily_consumption_kwh"] or 0.0) for r in rows), 2),
+                        "feed_in_kwh": round(max(float(r["daily_feed_in_kwh"] or 0.0) for r in rows), 2),
+                        "purchase_kwh": round(max(float(r["daily_purchase_kwh"] or 0.0) for r in rows), 2),
+                    }
+
+            elif mode_clean == "month":
+                target_month = (ref_date[:7] if ref_date and len(ref_date) >= 7 else today.strftime("%Y-%m"))
+                period_label = target_month
+                rows = conn.execute(
+                    f"""
+                    SELECT date_local,
+                           MAX(energy_kwh) AS solar,
+                           MAX(consumption_kwh) AS consumption,
+                           MAX(feed_in_kwh) AS feed_in,
+                           MAX(purchase_kwh) AS purchase
+                    FROM daily_summary
+                    WHERE date_local LIKE ? {sim_clause}
+                    GROUP BY date_local
+                    ORDER BY date_local ASC
+                    """,
+                    (f"{target_month}%",),
+                ).fetchall()
+                for r in rows:
+                    s_v = round(float(r["solar"] or 0.0), 2)
+                    c_v = round(float(r["consumption"] or 0.0), 2)
+                    f_v = round(float(r["feed_in"] or 0.0), 2)
+                    p_v = round(float(r["purchase"] or 0.0), 2)
+                    series.append(
+                        {"label": r["date_local"][8:10], "solar": s_v, "consumption": c_v, "feed_in": f_v, "purchase": p_v}
+                    )
+                    totals["production_kwh"] += s_v
+                    totals["consumption_kwh"] += c_v
+                    totals["feed_in_kwh"] += f_v
+                    totals["purchase_kwh"] += p_v
+
+            elif mode_clean == "year":
+                target_year = (ref_date[:4] if ref_date and len(ref_date) >= 4 else str(today.year))
+                period_label = target_year
+                rows = conn.execute(
+                    f"""
+                    SELECT substr(date_local, 1, 7) AS ym,
+                           SUM(energy_kwh) AS solar,
+                           SUM(consumption_kwh) AS consumption,
+                           SUM(feed_in_kwh) AS feed_in,
+                           SUM(purchase_kwh) AS purchase
+                    FROM (
+                        SELECT date_local,
+                               MAX(energy_kwh) AS energy_kwh,
+                               MAX(consumption_kwh) AS consumption_kwh,
+                               MAX(feed_in_kwh) AS feed_in_kwh,
+                               MAX(purchase_kwh) AS purchase_kwh
+                        FROM daily_summary
+                        WHERE date_local LIKE ? {sim_clause}
+                        GROUP BY date_local
+                    )
+                    GROUP BY ym
+                    ORDER BY ym ASC
+                    """,
+                    (f"{target_year}%",),
+                ).fetchall()
+                for r in rows:
+                    s_v = round(float(r["solar"] or 0.0), 2)
+                    c_v = round(float(r["consumption"] or 0.0), 2)
+                    f_v = round(float(r["feed_in"] or 0.0), 2)
+                    p_v = round(float(r["purchase"] or 0.0), 2)
+                    series.append(
+                        {"label": r["ym"], "solar": s_v, "consumption": c_v, "feed_in": f_v, "purchase": p_v}
+                    )
+                    totals["production_kwh"] += s_v
+                    totals["consumption_kwh"] += c_v
+                    totals["feed_in_kwh"] += f_v
+                    totals["purchase_kwh"] += p_v
+
+            elif mode_clean == "total":
+                period_label = "All Years"
+                rows = conn.execute(
+                    f"""
+                    SELECT substr(date_local, 1, 4) AS yr,
+                           SUM(energy_kwh) AS solar,
+                           SUM(consumption_kwh) AS consumption,
+                           SUM(feed_in_kwh) AS feed_in,
+                           SUM(purchase_kwh) AS purchase
+                    FROM (
+                        SELECT date_local,
+                               MAX(energy_kwh) AS energy_kwh,
+                               MAX(consumption_kwh) AS consumption_kwh,
+                               MAX(feed_in_kwh) AS feed_in_kwh,
+                               MAX(purchase_kwh) AS purchase_kwh
+                        FROM daily_summary
+                        {sim_where}
+                        GROUP BY date_local
+                    )
+                    GROUP BY yr
+                    ORDER BY yr ASC
+                    """
+                ).fetchall()
+                for r in rows:
+                    s_v = round(float(r["solar"] or 0.0), 2)
+                    c_v = round(float(r["consumption"] or 0.0), 2)
+                    f_v = round(float(r["feed_in"] or 0.0), 2)
+                    p_v = round(float(r["purchase"] or 0.0), 2)
+                    series.append(
+                        {"label": r["yr"], "solar": s_v, "consumption": c_v, "feed_in": f_v, "purchase": p_v}
+                    )
+                    totals["production_kwh"] += s_v
+                    totals["consumption_kwh"] += c_v
+                    totals["feed_in_kwh"] += f_v
+                    totals["purchase_kwh"] += p_v
+
+            else:  # custom cycle from date_from to date_to
+                d_to = date_to[:10] if date_to else today.isoformat()
+                d_from = date_from[:10] if date_from else (today - timedelta(days=29)).isoformat()
+                if d_from > d_to:
+                    d_from, d_to = d_to, d_from
+                period_label = f"{d_from} to {d_to}"
+                rows = conn.execute(
+                    f"""
+                    SELECT date_local,
+                           MAX(energy_kwh) AS solar,
+                           MAX(consumption_kwh) AS consumption,
+                           MAX(feed_in_kwh) AS feed_in,
+                           MAX(purchase_kwh) AS purchase
+                    FROM daily_summary
+                    WHERE date_local >= ? AND date_local <= ? {sim_clause}
+                    GROUP BY date_local
+                    ORDER BY date_local ASC
+                    """,
+                    (d_from, d_to),
+                ).fetchall()
+                for r in rows:
+                    s_v = round(float(r["solar"] or 0.0), 2)
+                    c_v = round(float(r["consumption"] or 0.0), 2)
+                    f_v = round(float(r["feed_in"] or 0.0), 2)
+                    p_v = round(float(r["purchase"] or 0.0), 2)
+                    series.append(
+                        {"label": r["date_local"][5:], "solar": s_v, "consumption": c_v, "feed_in": f_v, "purchase": p_v}
+                    )
+                    totals["production_kwh"] += s_v
+                    totals["consumption_kwh"] += c_v
+                    totals["feed_in_kwh"] += f_v
+                    totals["purchase_kwh"] += p_v
+
+        totals = {k: round(v, 2) for k, v in totals.items()}
+        return {
+            "mode": mode_clean,
+            "period_label": period_label,
+            "unit": unit,
+            "chart_type": chart_type,
+            "totals": totals,
+            "series": series,
+        }
 
     def get_archive_health(self, include_demo: bool = False) -> dict[str, object]:
         today_str = datetime.now().strftime("%Y-%m-%d")
@@ -512,6 +865,9 @@ class TelemetryStore:
                     "date",
                     "samples",
                     "energy_kwh",
+                    "consumption_kwh",
+                    "feed_in_kwh",
+                    "purchase_kwh",
                     "peak_power_w",
                     "avg_power_w",
                     "min_grid_v",
@@ -528,6 +884,9 @@ class TelemetryStore:
                         r["date"],
                         r["samples"],
                         r["energy_kwh"],
+                        r["consumption_kwh"],
+                        r["feed_in_kwh"],
+                        r["purchase_kwh"],
                         r["peak_power_w"],
                         r["avg_power_w"],
                         r["min_grid_v"],
@@ -560,6 +919,9 @@ class TelemetryStore:
                         ROUND(AVG(power_w), 2) AS avg_power_w,
                         ROUND(MAX(power_w), 2) AS peak_power_w,
                         ROUND(AVG(dc_power_w), 2) AS avg_dc_power_w,
+                        ROUND(AVG(load_w), 2) AS avg_load_w,
+                        ROUND(AVG(feed_in_w), 2) AS avg_feed_in_w,
+                        ROUND(AVG(purchase_w), 2) AS avg_purchase_w,
                         ROUND(AVG(CASE WHEN efficiency_pct > 0 THEN efficiency_pct END), 2) AS avg_efficiency_pct,
                         ROUND(MAX(daily_kwh), 3) AS daily_kwh,
                         ROUND(MAX(total_kwh), 2) AS total_kwh,
@@ -580,6 +942,9 @@ class TelemetryStore:
                         "avg_power_w",
                         "peak_power_w",
                         "avg_dc_power_w",
+                        "avg_load_w",
+                        "avg_feed_in_w",
+                        "avg_purchase_w",
                         "avg_efficiency_pct",
                         "daily_kwh",
                         "total_kwh",
@@ -613,7 +978,13 @@ class TelemetryStore:
                 "pv2_v",
                 "pv2_a",
                 "efficiency_pct",
+                "load_w",
+                "feed_in_w",
+                "purchase_w",
                 "daily_kwh",
+                "daily_consumption_kwh",
+                "daily_feed_in_kwh",
+                "daily_purchase_kwh",
                 "total_kwh",
                 "grid_v",
                 "grid_hz",
@@ -639,7 +1010,13 @@ class TelemetryStore:
                     r["pv2_v"],
                     r["pv2_a"],
                     r["efficiency_pct"],
+                    r["load_w"],
+                    r["feed_in_w"],
+                    r["purchase_w"],
                     r["daily_kwh"],
+                    r["daily_consumption_kwh"],
+                    r["daily_feed_in_kwh"],
+                    r["daily_purchase_kwh"],
                     r["total_kwh"],
                     r["grid_v"],
                     r["grid_hz"],
@@ -683,7 +1060,13 @@ class TelemetryStore:
                     "pv2_v": r["pv2_v"],
                     "pv2_a": r["pv2_a"],
                     "efficiency_pct": r["efficiency_pct"],
+                    "load_w": r["load_w"],
+                    "feed_in_w": r["feed_in_w"],
+                    "purchase_w": r["purchase_w"],
                     "daily_kwh": r["daily_kwh"],
+                    "daily_consumption_kwh": r["daily_consumption_kwh"],
+                    "daily_feed_in_kwh": r["daily_feed_in_kwh"],
+                    "daily_purchase_kwh": r["daily_purchase_kwh"],
                     "total_kwh": r["total_kwh"],
                     "grid_v": r["grid_v"],
                     "grid_hz": r["grid_hz"],
@@ -773,9 +1156,10 @@ class TelemetryStore:
                     INSERT OR IGNORE INTO readings (
                         timestamp, ts_utc, ts_epoch, date_local, profile_id, is_simulated,
                         power_w, dc_power_w, pv1_w, pv2_w, pv1_v, pv1_a, pv2_v, pv2_a,
-                        efficiency_pct, daily_kwh, total_kwh, grid_v, grid_hz, grid_a,
-                        temp_c, state, metrics_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        efficiency_pct, load_w, feed_in_w, purchase_w,
+                        daily_kwh, daily_purchase_kwh, daily_feed_in_kwh, daily_consumption_kwh,
+                        total_kwh, grid_v, grid_hz, grid_a, temp_c, state, has_meter, metrics_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ts_local,
@@ -793,13 +1177,20 @@ class TelemetryStore:
                         float(rec.get("pv2_v") or 0.0),
                         float(rec.get("pv2_a") or 0.0),
                         float(rec.get("efficiency_pct") or 0.0),
+                        float(rec.get("load_w") or 0.0),
+                        float(rec.get("feed_in_w") or 0.0),
+                        float(rec.get("purchase_w") or 0.0),
                         float(rec.get("daily_kwh") or 0.0),
+                        float(rec.get("daily_purchase_kwh") or 0.0),
+                        float(rec.get("daily_feed_in_kwh") or 0.0),
+                        float(rec.get("daily_consumption_kwh") or 0.0),
                         float(rec.get("total_kwh") or 0.0),
                         float(rec.get("grid_v") or 0.0),
                         float(rec.get("grid_hz") or 0.0),
                         float(rec.get("grid_a") or 0.0),
                         float(rec.get("temp_c") or 0.0),
                         str(rec.get("state") or ""),
+                        1 if float(rec.get("load_w") or 0.0) > 0 else 0,
                         metrics_json,
                     ),
                 )

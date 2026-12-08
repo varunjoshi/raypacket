@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from .profiles import decode_profile_registers, generate_demo_registers, get_profile
+from .profiles import compute_demo_flow, decode_profile_registers, generate_demo_registers, get_profile
 from .protocol import (
     ProtocolError,
     SolarmanV5Client,
@@ -69,26 +69,28 @@ class TelemetryPoller:
             self._stop_event.wait(timeout=interval)
 
     def seed_demo_history(self) -> int:
-        """Populate a realistic multi-day solar archive (marked is_simulated=1) when Demo Mode starts."""
+        """Populate a realistic multi-month solar archive (marked is_simulated=1) when Demo Mode starts."""
         cfg = self.config_store.get()
         profile = get_profile(str(cfg.get("profile_id", "sofar_ktlx")))
         now_local = datetime.now()
         now_utc = datetime.now(timezone.utc)
         inserted = 0
 
-        # Seed 6 prior days of daily summary points + recent 6-hour detailed curve
-        for days_ago in range(6, 0, -1):
-            day_scale = random.uniform(0.72, 1.0)
-            for step in range(8):
+        # Seed 45 prior days (2 points per day: midday peak + evening) for Month/Year/Total/Custom reports
+        for days_ago in range(45, 0, -1):
+            day_weather = random.uniform(0.62, 1.0)
+            for hour, base_factor in ((12, 0.92 * day_weather), (18, 0.14 * day_weather)):
                 dt_local = (now_local - timedelta(days=days_ago)).replace(
-                    hour=8 + step, minute=0, second=0, microsecond=0
+                    hour=hour, minute=0, second=0, microsecond=0
                 )
                 dt_utc = (now_utc - timedelta(days=days_ago)).replace(
-                    hour=8 + step, minute=0, second=0, microsecond=0
+                    hour=hour, minute=0, second=0, microsecond=0
                 )
-                factor = math.sin(((step + 0.5) / 8.0) * math.pi) * day_scale
-                raw = generate_demo_registers(profile.id, solar_factor=factor)
-                decoded = decode_profile_registers(profile, raw)
+                raw = generate_demo_registers(profile.id, solar_factor=base_factor, day_index=days_ago)
+                prelim = decode_profile_registers(profile, raw)
+                s = prelim["summary"]
+                flow = compute_demo_flow(float(s["power_w"]), float(s["daily_kwh"]), float(hour))  # type: ignore[index]
+                decoded = decode_profile_registers(profile, raw, simulated_flow=flow)
                 self.telemetry_store.insert_reading(
                     timestamp=dt_local.isoformat(timespec="seconds"),
                     profile_id=profile.id,
@@ -99,15 +101,51 @@ class TelemetryPoller:
                 )
                 inserted += 1
 
-        # Seed 36 points over the last 3 hours (every 5 minutes)
-        for i in range(36, 0, -1):
+        # Seed today's curve across 28 points (05:30 through 19:00) for Day report
+        today_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        for idx in range(28):
+            hour_f = 5.5 + idx * 0.5  # 05:30 through 19:00
+            dt_local = today_start + timedelta(hours=hour_f)
+            if dt_local > now_local:
+                break
+            dt_utc = dt_local.astimezone(timezone.utc)
+            # Smooth solar bell curve between 06:00 and 18:30
+            if 6.0 <= hour_f <= 18.5:
+                solar_pos = (hour_f - 6.0) / 12.5
+                cloud_dip = -0.16 if 11.5 <= hour_f <= 12.5 else 0.0
+                factor = max(0.04, min(0.96, math.sin(solar_pos * math.pi) * 0.94 + cloud_dip))
+            else:
+                factor = 0.0
+            raw = generate_demo_registers(profile.id, solar_factor=factor, day_index=0)
+            prelim = decode_profile_registers(profile, raw)
+            s = prelim["summary"]
+            flow = compute_demo_flow(float(s["power_w"]), float(s["daily_kwh"]), hour_f)  # type: ignore[index]
+            decoded = decode_profile_registers(profile, raw, simulated_flow=flow)
+            self.telemetry_store.insert_reading(
+                timestamp=dt_local.isoformat(timespec="seconds"),
+                profile_id=profile.id,
+                is_simulated=True,
+                summary=decoded["summary"],  # type: ignore[arg-type]
+                metrics=decoded["metrics"],  # type: ignore[arg-type]
+                dt_utc=dt_utc,
+            )
+            inserted += 1
+
+        # Also seed last 24 points at 5-minute spacing ending now so 1H/6H/24H live trace is immediately rich
+        for i in range(24, 0, -1):
             dt_local = now_local - timedelta(minutes=i * 5)
             dt_utc = now_utc - timedelta(minutes=i * 5)
-            frac = (36 - i) / 36.0
-            cloud_dip = -0.18 if 14 <= i <= 18 else 0.0
-            factor = max(0.08, min(0.96, 0.25 + 0.68 * math.sin(frac * math.pi * 0.85) + cloud_dip))
-            raw = generate_demo_registers(profile.id, solar_factor=factor)
-            decoded = decode_profile_registers(profile, raw)
+            frac = (24 - i) / 24.0
+            factor = max(0.18, min(0.94, 0.35 + 0.55 * math.sin(frac * math.pi * 0.9)))
+            raw = generate_demo_registers(profile.id, solar_factor=factor, day_index=0)
+            prelim = decode_profile_registers(profile, raw)
+            s = prelim["summary"]
+            flow = compute_demo_flow(
+                float(s["power_w"]),  # type: ignore[index]
+                float(s["daily_kwh"]),  # type: ignore[index]
+                dt_local.hour + dt_local.minute / 60.0,
+            )
+            decoded = decode_profile_registers(profile, raw, simulated_flow=flow)
             self.telemetry_store.insert_reading(
                 timestamp=dt_local.isoformat(timespec="seconds"),
                 profile_id=profile.id,
@@ -139,6 +177,7 @@ class TelemetryPoller:
             raw_registers: dict[int, int] = {}
             frames: list[dict[str, object]] = []
             total_latency = 0.0
+            simulated_flow: dict[str, float] | None = None
 
             if demo_mode:
                 t0 = time.perf_counter()
@@ -170,6 +209,13 @@ class TelemetryPoller:
                         "latency_ms": total_latency,
                     }
                 )
+                prelim = decode_profile_registers(profile, raw_registers)
+                s = prelim["summary"]
+                simulated_flow = compute_demo_flow(
+                    float(s["power_w"]),  # type: ignore[index]
+                    float(s["daily_kwh"]),  # type: ignore[index]
+                    now_local.hour + now_local.minute / 60.0,
+                )
             else:
                 client = SolarmanV5Client(
                     host=str(cfg["logger_ip"]),
@@ -196,7 +242,7 @@ class TelemetryPoller:
                         }
                     )
 
-            decoded = decode_profile_registers(profile, raw_registers)
+            decoded = decode_profile_registers(profile, raw_registers, simulated_flow=simulated_flow)
             reading_id = self.telemetry_store.insert_reading(
                 timestamp=timestamp,
                 profile_id=profile.id,

@@ -3,6 +3,7 @@ export interface HelioConfig {
   logger_ip: string;
   logger_port: number;
   logger_serial: number;
+  inverter_sn: string;
   slave_id: number;
   profile_id: string;
   poll_interval: number;
@@ -12,6 +13,9 @@ export interface HelioConfig {
   nominal_grid_hz: number;
   latitude: number | string;
   longitude: number | string;
+  install_date: string;
+  co2_factor_kg_per_kwh: number;
+  tree_co2_kg_per_year: number;
   demo_mode: boolean;
 }
 
@@ -55,13 +59,20 @@ export interface TelemetrySummary {
   pv2_v: number;
   pv2_a: number;
   efficiency_pct: number;
+  load_w: number;
+  feed_in_w: number;
+  purchase_w: number;
   daily_kwh: number;
+  daily_purchase_kwh: number;
+  daily_feed_in_kwh: number;
+  daily_consumption_kwh: number;
   total_kwh: number;
   grid_v: number;
   grid_hz: number;
   grid_a: number;
   temp_c: number;
   state: string;
+  has_meter: boolean;
 }
 
 export interface TelemetryReading {
@@ -90,12 +101,25 @@ export interface ArchiveHealth {
   db_size_kb: number;
 }
 
+export interface OperationStats {
+  running_days: number;
+  active_days: number;
+  total_production_kwh: number;
+  total_production_mwh: number;
+  co2_reduction_kg: number;
+  co2_reduction_tons: number;
+  trees_planted: number;
+  co2_factor_kg_per_kwh: number;
+  first_recorded_date: string | null;
+}
+
 export interface InverterProfileInfo {
   id: string;
   name: string;
   brand: string;
   description: string;
   default_function_code: string;
+  supports_meter: boolean;
   register_count: number;
 }
 
@@ -151,6 +175,9 @@ export interface DailyRollup {
   date: string;
   samples: number;
   energy_kwh: number;
+  purchase_kwh: number;
+  feed_in_kwh: number;
+  consumption_kwh: number;
   peak_power_w: number;
   avg_power_w: number;
   min_grid_v: number;
@@ -161,6 +188,58 @@ export interface DailyRollup {
   total_kwh_end: number;
 }
 
+export interface ReportPoint {
+  label: string;
+  solar: number;
+  consumption: number;
+  feed_in: number;
+  purchase: number;
+}
+
+export interface ReportResponse {
+  mode: "day" | "month" | "year" | "total" | "custom";
+  period_label: string;
+  unit: "W" | "kWh";
+  chart_type: "area" | "bar";
+  totals: {
+    production_kwh: number;
+    consumption_kwh: number;
+    feed_in_kwh: number;
+    purchase_kwh: number;
+  };
+  series: ReportPoint[];
+  operation: OperationStats;
+}
+
+export interface DevicesResponse {
+  inverter: {
+    name: string;
+    brand: string;
+    profile_id: string;
+    serial_number: string;
+    rated_kwp: number;
+    slave_id: number;
+    supports_meter: boolean;
+    state: string;
+    temp_c: number;
+    power_w: number;
+    total_production_mwh: number;
+    running_days: number;
+  };
+  logger: {
+    type: string;
+    serial_number: string;
+    ip: string;
+    port: number;
+    protocol: string;
+    status: string;
+    running: boolean;
+    latency_ms: number | null;
+    last_poll_at: string | null;
+    last_error: string | null;
+  };
+}
+
 export interface StatusResponse {
   app: string;
   version: string;
@@ -168,6 +247,7 @@ export interface StatusResponse {
   poller: PollerStatus;
   latest: TelemetryReading | null;
   archive: ArchiveHealth;
+  operation: OperationStats;
   profiles: InverterProfileInfo[];
 }
 

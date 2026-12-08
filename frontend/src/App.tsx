@@ -2,13 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   BarChart3,
+  Cpu,
   Database,
   Download,
   FileText,
   Moon,
   Play,
   RefreshCw,
-  Search,
   Settings,
   Square,
   Sun,
@@ -44,29 +44,23 @@ import {
   TableRow,
   Tag,
   ThemeProvider,
-  openuiLibrary,
 } from "@openuidev/react-ui";
-import { Renderer } from "@openuidev/react-lang";
+import { PowerFlowDiagram } from "./components/PowerFlowDiagram";
 import { raypacketDarkTheme, raypacketLightTheme } from "./theme";
 import type {
   DailyResponse,
+  DevicesResponse,
   DiscoveredDevice,
   HelioConfig,
   HistoryResponse,
   ProbeRegisterRow,
+  ReportResponse,
   StatusResponse,
 } from "./types";
 
-type ViewId = "console" | "openui" | "analytics" | "archive" | "probe" | "setup";
-
-const REPORT_PRESETS = [
-  { id: "overview", label: "Summary", query: "overview" },
-  { id: "pv", label: "PV Strings", query: "pv string balance" },
-  { id: "grid", label: "Grid Quality", query: "grid voltage stability" },
-  { id: "thermal", label: "Thermal & Efficiency", query: "thermal efficiency" },
-  { id: "yield", label: "Daily Yield", query: "daily lifetime yield" },
-  { id: "archive", label: "Storage Health", query: "archive sqlite health" },
-];
+type ViewId = "overview" | "reports" | "devices" | "analytics" | "archive" | "probe" | "setup";
+type ReportMode = "day" | "month" | "year" | "total" | "custom";
+type ParamKey = "solar" | "consumption" | "feed_in" | "purchase";
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -80,42 +74,56 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return data as T;
 }
 
-function fmtPower(watts: number): { value: string; unit: string } {
-  if (Math.abs(watts) >= 1000) return { value: (watts / 1000).toFixed(2), unit: "kW" };
-  return { value: Math.round(watts).toString(), unit: "W" };
-}
-
-function fmtEnergy(kwh: number): { value: string; unit: string } {
-  if (kwh >= 10000) return { value: (kwh / 1000).toFixed(2), unit: "MWh" };
-  return { value: kwh.toFixed(2), unit: "kWh" };
-}
-
 function shortTime(iso?: string | null): string {
   if (!iso) return "--";
   const parts = iso.split("T");
   return parts[1] ? parts[1].slice(0, 8) : iso;
 }
 
+function todayIso(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function daysAgoIso(days: number): string {
+  const d = new Date(Date.now() - days * 86400_000);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export default function App() {
   const [theme, setTheme] = useState<"light" | "dark">(() =>
     localStorage.getItem("raypacket_theme") === "dark" ? "dark" : "light"
   );
-  const [view, setView] = useState<ViewId>("console");
+  const [view, setView] = useState<ViewId>("overview");
   const [range, setRange] = useState<"1h" | "6h" | "24h" | "7d">("24h");
   const [granularity, setGranularity] = useState<"raw" | "5m" | "1h">("raw");
   const [dailyDays, setDailyDays] = useState<"30" | "365" | "all">("30");
   const [groupFilter, setGroupFilter] = useState<string>("all");
   const [chartMode, setChartMode] = useState<"power" | "voltage">("power");
 
+  // Flexible Report state (Day / Month / Year / Total / Custom cycle + 4 parameters)
+  const [reportMode, setReportMode] = useState<ReportMode>("day");
+  const [reportDate, setReportDate] = useState<string>(todayIso);
+  const [customFrom, setCustomFrom] = useState<string>(() => daysAgoIso(29));
+  const [customTo, setCustomTo] = useState<string>(todayIso);
+  const [selectedParams, setSelectedParams] = useState<Record<ParamKey, boolean>>({
+    solar: true,
+    consumption: true,
+    feed_in: false,
+    purchase: false,
+  });
+
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [historyData, setHistoryData] = useState<HistoryResponse | null>(null);
   const [dailyData, setDailyData] = useState<DailyResponse | null>(null);
-
-  // Interactive Reports state
-  const [openuiQueryInput, setOpenuiQueryInput] = useState<string>("");
-  const [activeOpenuiQuery, setActiveOpenuiQuery] = useState<string>("overview");
-  const [activeOpenuiTopic, setActiveOpenuiTopic] = useState<string>("overview");
-  const [openuiSpec, setOpenuiSpec] = useState<string>("");
+  const [reportData, setReportData] = useState<ReportResponse | null>(null);
+  const [devicesData, setDevicesData] = useState<DevicesResponse | null>(null);
 
   // Setup form state
   const [formCfg, setFormCfg] = useState<HelioConfig | null>(null);
@@ -152,21 +160,28 @@ export default function App() {
   const refreshAll = useCallback(
     async (syncForm = false) => {
       try {
-        const [st, hist, daily, oui] = await Promise.all([
+        const repParams = new URLSearchParams({ mode: reportMode });
+        if (reportMode === "custom") {
+          repParams.set("from", customFrom);
+          repParams.set("to", customTo);
+        } else if (reportMode !== "total") {
+          repParams.set("date", reportDate);
+        }
+
+        const [st, hist, daily, rep, devs] = await Promise.all([
           api<StatusResponse>("/api/status"),
           api<HistoryResponse>(
             `/api/history?range=${encodeURIComponent(range)}&granularity=${encodeURIComponent(granularity)}`
           ),
           api<DailyResponse>(`/api/daily?days=${encodeURIComponent(dailyDays)}`),
-          api<{ topic: string; spec: string }>(
-            `/api/openui/spec?range=${encodeURIComponent(range)}&q=${encodeURIComponent(activeOpenuiQuery)}`
-          ),
+          api<ReportResponse>(`/api/report?${repParams.toString()}`),
+          api<DevicesResponse>("/api/devices"),
         ]);
         setStatus(st);
         setHistoryData(hist);
         setDailyData(daily);
-        setOpenuiSpec(oui.spec);
-        setActiveOpenuiTopic(oui.topic || "overview");
+        setReportData(rep);
+        setDevicesData(devs);
         if (syncForm || !formCfg) {
           setFormCfg(st.config);
         }
@@ -174,7 +189,7 @@ export default function App() {
         console.error("RayPacket refresh error:", err);
       }
     },
-    [range, granularity, dailyDays, activeOpenuiQuery, formCfg]
+    [range, granularity, dailyDays, reportMode, reportDate, customFrom, customTo, formCfg]
   );
 
   useEffect(() => {
@@ -187,6 +202,7 @@ export default function App() {
   const poller = status?.poller;
   const latest = status?.latest;
   const archive = status?.archive;
+  const operation = status?.operation;
   const profiles = status?.profiles ?? [];
   const readings = historyData?.readings ?? [];
   const analytics = historyData?.analytics;
@@ -210,14 +226,40 @@ export default function App() {
     return "Idle";
   }, [poller]);
 
+  const paramDefs: { key: ParamKey; label: string; color: string }[] = useMemo(
+    () => [
+      { key: "solar", label: "Solar Power", color: theme === "dark" ? "#f59e0b" : "#c2410c" },
+      { key: "consumption", label: "Consumption Power", color: theme === "dark" ? "#60a5fa" : "#1d4ed8" },
+      { key: "feed_in", label: "Feed-in Power", color: theme === "dark" ? "#2dd4bf" : "#0f766e" },
+      { key: "purchase", label: "Purchasing Power", color: theme === "dark" ? "#f87171" : "#b91c1c" },
+    ],
+    [theme]
+  );
+
+  const activeParams = useMemo(() => paramDefs.filter((p) => selectedParams[p.key]), [paramDefs, selectedParams]);
+
+  const reportChartData = useMemo(() => {
+    const pts = reportData?.series ?? [];
+    if (!pts.length || !activeParams.length) return [];
+    return pts.map((pt) => {
+      const row: Record<string, string | number> = { period: pt.label };
+      for (const p of activeParams) {
+        row[p.label] = pt[p.key];
+      }
+      return row;
+    });
+  }, [reportData, activeParams]);
+
+  const reportPalette = useMemo(() => activeParams.map((p) => p.color), [activeParams]);
+
   const powerChartData = useMemo(() => {
     const step = Math.max(1, Math.floor(readings.length / 48));
     return readings
       .filter((_, idx) => idx % step === 0 || idx === readings.length - 1)
       .map((r) => ({
         time: shortTime(r.timestamp).slice(0, 5),
-        "AC Output (W)": Math.round(r.summary.power_w || 0),
-        "DC Input (W)": Math.round(r.summary.dc_power_w || 0),
+        "Solar Output (W)": Math.round(r.summary.power_w || 0),
+        "Consumption (W)": Math.round(r.summary.load_w || 0),
       }));
   }, [readings]);
 
@@ -256,6 +298,15 @@ export default function App() {
     return list.filter((m) => m.group === groupFilter);
   }, [latest, groupFilter]);
 
+  function toggleParam(key: ParamKey) {
+    setSelectedParams((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      // Ensure at least one parameter stays enabled
+      if (!Object.values(next).some(Boolean)) return prev;
+      return next;
+    });
+  }
+
   // Handlers
   async function handleSeedDemo() {
     setBusyDemo(true);
@@ -288,7 +339,7 @@ export default function App() {
       await api("/api/config", { method: "POST", body: JSON.stringify(formCfg) });
       if (pollAfter) {
         const res = await api<{ ok: boolean; error?: string }>("/api/poll/once", { method: "POST", body: "{}" });
-        if (res.ok) setSetupFeedback({ kind: "success", msg: "Configuration saved and inverter polled successfully." });
+        if (res.ok) setSetupFeedback({ kind: "success", msg: "Settings saved and inverter polled successfully." });
         else setSetupFeedback({ kind: "danger", msg: `Saved, but poll failed: ${res.error}` });
       } else {
         setSetupFeedback({ kind: "success", msg: "Settings saved." });
@@ -410,7 +461,7 @@ export default function App() {
       method: "POST",
       body: "{}",
     });
-    setMaintFeedback({ kind: "success", msg: `Database compacted: ${res.before_kb} KB → ${res.after_kb} KB.` });
+    setMaintFeedback({ kind: "success", msg: `Storage optimized: ${res.before_kb} KB -> ${res.after_kb} KB.` });
     await refreshAll(false);
   }
 
@@ -434,22 +485,15 @@ export default function App() {
       method: "POST",
       body: JSON.stringify({ only_demo: false }),
     });
-    setMaintFeedback({ kind: "success", msg: `Cleared ${res.deleted} archived row(s).` });
+    setMaintFeedback({ kind: "success", msg: `Cleared ${res.deleted} saved row(s).` });
     await refreshAll(false);
   }
 
-  function runOpenuiQuery(q: string) {
-    setActiveOpenuiQuery(q.trim() || "overview");
-  }
-
-  const powerReadout = fmtPower(latest?.summary.power_w ?? 0);
-  const totalReadout = fmtEnergy(latest?.summary.total_kwh ?? 0);
-  const peakReadout = fmtPower(archive?.peak_power_today_w || latest?.summary.power_w || 0);
-
   const navItems: { id: ViewId; label: string; icon: React.ReactNode }[] = [
-    { id: "console", label: "Live Console", icon: <Activity size={16} /> },
-    { id: "openui", label: "Reports", icon: <FileText size={16} /> },
-    { id: "analytics", label: "Analytics & Yield", icon: <BarChart3 size={16} /> },
+    { id: "overview", label: "Overview", icon: <Activity size={16} /> },
+    { id: "reports", label: "Reports", icon: <FileText size={16} /> },
+    { id: "devices", label: "Devices", icon: <Cpu size={16} /> },
+    { id: "analytics", label: "Analytics", icon: <BarChart3 size={16} /> },
     { id: "archive", label: "Archive & Export", icon: <Database size={16} /> },
     { id: "probe", label: "Register Probe", icon: <Terminal size={16} /> },
     { id: "setup", label: "Hardware Setup", icon: <Settings size={16} /> },
@@ -457,6 +501,13 @@ export default function App() {
 
   const chartPalette = theme === "dark" ? ["#f59e0b", "#60a5fa"] : ["#c2410c", "#1d4ed8"];
   const voltPalette = theme === "dark" ? ["#2dd4bf"] : ["#0f766e"];
+  const hasMeter = Boolean(latest?.summary.has_meter);
+
+  const co2Display = useMemo(() => {
+    const kg = operation?.co2_reduction_kg ?? 0;
+    if (kg >= 1000) return { val: (kg / 1000).toFixed(2), unit: "tons" };
+    return { val: kg.toFixed(1), unit: "kg" };
+  }, [operation]);
 
   return (
     <ThemeProvider mode={theme} lightTheme={raypacketLightTheme} darkTheme={raypacketDarkTheme}>
@@ -469,7 +520,7 @@ export default function App() {
               </span>
               <div className="hv-brand-meta">
                 <span className="hv-brand-name">{cfg?.site_name || "RayPacket"}</span>
-                <span className="hv-brand-ver">v{status?.version || "1.0.0"} · Local</span>
+                <span className="hv-brand-ver">v{status?.version || "1.1.0"} · Local</span>
               </div>
             </div>
 
@@ -500,7 +551,7 @@ export default function App() {
                 </span>
               </div>
               <div className="hv-pulse-meta">
-                <span>{archive?.total_readings ?? 0} rows</span>
+                <span>{archive?.total_readings ?? 0} readings</span>
                 <span>{shortTime(poller?.last_poll_at)}</span>
               </div>
             </Card>
@@ -546,7 +597,7 @@ export default function App() {
                 <div>
                   <strong>Logger not configured</strong>
                   <div className="hv-hint">
-                    Open Hardware Setup to discover your Solarman V5 logger on LAN, or launch Demo Mode with sample multi-day solar curves.
+                    Open Hardware Setup to discover your Solarman V5 logger on LAN, or launch Demo Mode with sample multi-month solar curves.
                   </div>
                 </div>
                 <div className="hv-toolbar">
@@ -565,122 +616,126 @@ export default function App() {
             <Callout variant="danger" title="Inverter poll error" description={poller.last_error} />
           )}
 
-          {/* VIEW 1: LIVE CONSOLE */}
-          {view === "console" && (
+          {/* VIEW 1: OVERVIEW (POWER FLOW + DAILY COUNTERS + OPERATION STATS) */}
+          {view === "overview" && (
             <>
               <header className="hv-view-head">
-                <h1>Live Console</h1>
+                <h1>Overview</h1>
                 <span className="hv-view-meta">
                   {latest
-                    ? `${latest.is_simulated ? "Demo Mode" : "Live LAN"} · Profile ${latest.profile_id} · Updated ${shortTime(latest.timestamp)}`
+                    ? `${latest.is_simulated ? "Demo Mode" : "Local LAN"} · Updated ${shortTime(latest.timestamp)}`
                     : "Awaiting telemetry samples"}
                 </span>
               </header>
 
-              <div className="hv-instrument-band">
-                <div className="hv-instrument-primary">
-                  <div className="hv-primary-top">
-                    <div>
-                      <span className="hv-label">AC Output Power</span>
-                      <div className="hv-big-readout">
-                        <span className="hv-big-num">{latest ? powerReadout.value : "--"}</span>
-                        <span className="hv-big-unit">{latest ? powerReadout.unit : "W"}</span>
-                      </div>
-                    </div>
-                    <div className="hv-eff-box">
-                      <span className="hv-label">DC → AC Efficiency</span>
-                      <div className="hv-eff-val">
-                        {latest && latest.summary.efficiency_pct > 0
-                          ? `${latest.summary.efficiency_pct.toFixed(1)}%`
-                          : "--%"}
-                      </div>
-                      <span className="hv-sub-line">
-                        DC In: {latest ? `${Math.round(latest.summary.dc_power_w)} W` : "-- W"}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="hv-string-meta">
-                      <span>
-                        PV1:{" "}
-                        {latest
-                          ? `${Math.round(latest.summary.pv1_w)} W (${latest.summary.pv1_v.toFixed(1)} V / ${latest.summary.pv1_a.toFixed(2)} A)`
-                          : "--"}
-                      </span>
-                      <span>
-                        PV2:{" "}
-                        {latest
-                          ? `${Math.round(latest.summary.pv2_w)} W (${latest.summary.pv2_v.toFixed(1)} V / ${latest.summary.pv2_a.toFixed(2)} A)`
-                          : "--"}
-                      </span>
-                    </div>
-                    {pvSplitData ? (
-                      <SingleStackedBar
-                        data={pvSplitData}
-                        categoryKey="string"
-                        dataKey="watts"
-                        customPalette={chartPalette}
-                        legend={false}
-                      />
-                    ) : (
-                      <div style={{ height: 8, background: "var(--hv-surface-alt)", borderRadius: 2 }} />
-                    )}
-                  </div>
+              <div className="hv-overview-top">
+                <div className="hv-flow-panel">
+                  <PowerFlowDiagram summary={latest?.summary ?? null} />
                 </div>
 
-                <div className="hv-instrument-grid">
+                <div className="hv-daily-grid" aria-label="Daily energy counters">
                   <div className="hv-inst-cell">
-                    <span className="hv-label">Daily Yield</span>
+                    <span className="hv-label">Daily Production</span>
                     <div className="hv-cell-readout">
-                      <span>{latest ? latest.summary.daily_kwh.toFixed(2) : "--"}</span>
+                      <span style={{ color: "var(--hv-accent)" }}>
+                        {latest ? latest.summary.daily_kwh.toFixed(2) : "--"}
+                      </span>
                       <span className="hv-cell-unit">kWh</span>
                     </div>
                     <span className="hv-sub-line">
-                      Peak: {latest ? `${peakReadout.value} ${peakReadout.unit}` : "--"}
-                      {latest && cfg && cfg.rated_kwp > 0
-                        ? ` · ${(latest.summary.daily_kwh / cfg.rated_kwp).toFixed(2)} kWh/kWp`
-                        : ""}
+                      PV1 {latest ? Math.round(latest.summary.pv1_w) : "--"} W · PV2{" "}
+                      {latest ? Math.round(latest.summary.pv2_w) : "--"} W
                     </span>
                   </div>
+
                   <div className="hv-inst-cell">
-                    <span className="hv-label">Lifetime Total</span>
+                    <span className="hv-label">Daily Purchase</span>
                     <div className="hv-cell-readout">
-                      <span>{latest ? totalReadout.value : "--"}</span>
-                      <span className="hv-cell-unit">{latest ? totalReadout.unit : "kWh"}</span>
+                      <span style={{ color: hasMeter ? "var(--hv-buy)" : "var(--hv-muted)" }}>
+                        {!latest ? "--" : hasMeter ? latest.summary.daily_purchase_kwh.toFixed(2) : "--"}
+                      </span>
+                      <span className="hv-cell-unit">kWh</span>
                     </div>
                     <span className="hv-sub-line">
-                      Archive: {archive?.daily_rollups ?? 0}d ({archive?.total_readings ?? 0} rows)
+                      {!latest ? "Grid import" : hasMeter ? "Imported from grid" : "Requires CT meter"}
                     </span>
                   </div>
+
                   <div className="hv-inst-cell">
-                    <span className="hv-label">Grid Bus</span>
+                    <span className="hv-label">Daily Feed-in</span>
                     <div className="hv-cell-readout">
-                      <span>{latest ? latest.summary.grid_v.toFixed(1) : "--"}</span>
-                      <span className="hv-cell-unit">V</span>
+                      <span style={{ color: "var(--hv-ok)" }}>
+                        {!latest
+                          ? "--"
+                          : hasMeter
+                          ? latest.summary.daily_feed_in_kwh.toFixed(2)
+                          : latest.summary.daily_kwh.toFixed(2)}
+                      </span>
+                      <span className="hv-cell-unit">kWh</span>
                     </div>
                     <span className="hv-sub-line">
-                      {latest
-                        ? `${latest.summary.grid_hz.toFixed(2)} Hz · ${latest.summary.grid_a.toFixed(2)} A`
-                        : "-- Hz · -- A"}
+                      {!latest ? "Grid export" : hasMeter ? "Exported to grid" : "Gross AC output"}
                     </span>
                   </div>
+
                   <div className="hv-inst-cell">
-                    <span className="hv-label">Inverter State</span>
+                    <span className="hv-label">Daily Consumption</span>
                     <div className="hv-cell-readout">
-                      <span style={{ fontSize: "1.12rem" }}>{latest ? latest.summary.state || "Online" : "--"}</span>
+                      <span style={{ color: hasMeter ? "var(--hv-load)" : "var(--hv-muted)" }}>
+                        {!latest ? "--" : hasMeter ? latest.summary.daily_consumption_kwh.toFixed(2) : "--"}
+                      </span>
+                      <span className="hv-cell-unit">kWh</span>
                     </div>
                     <span className="hv-sub-line">
-                      Temp: {latest ? `${latest.summary.temp_c.toFixed(1)} °C` : "-- °C"}
+                      {!latest ? "Home load" : hasMeter ? "Total site load" : "Requires CT meter"}
                     </span>
                   </div>
                 </div>
               </div>
 
+              {/* Operation & Environmental Statistics */}
+              <div className="hv-kpi-row" aria-label="Operation statistics">
+                <div className="hv-kpi-cell">
+                  <span className="hv-label">Running Days</span>
+                  <div className="hv-kpi-val">
+                    {operation?.running_days ?? 0} <small>days</small>
+                  </div>
+                  <span className="hv-sub-line">
+                    {operation?.first_recorded_date ? `First record: ${operation.first_recorded_date}` : "Active days logged"}
+                  </span>
+                </div>
+                <div className="hv-kpi-cell">
+                  <span className="hv-label">Total Production</span>
+                  <div className="hv-kpi-val">
+                    {operation ? operation.total_production_mwh.toFixed(3) : "0.000"} <small>MWh</small>
+                  </div>
+                  <span className="hv-sub-line">
+                    {operation ? `${operation.total_production_kwh.toLocaleString()} kWh lifetime` : "--"}
+                  </span>
+                </div>
+                <div className="hv-kpi-cell">
+                  <span className="hv-label">CO2 Reduction</span>
+                  <div className="hv-kpi-val">
+                    {co2Display.val} <small>{co2Display.unit}</small>
+                  </div>
+                  <span className="hv-sub-line">
+                    Factor: {operation?.co2_factor_kg_per_kwh ?? 0.71} kg CO2/kWh
+                  </span>
+                </div>
+                <div className="hv-kpi-cell">
+                  <span className="hv-label">Equivalent Trees Planted</span>
+                  <div className="hv-kpi-val">
+                    {operation ? Math.round(operation.trees_planted).toLocaleString() : "0"} <small>trees</small>
+                  </div>
+                  <span className="hv-sub-line">Estimated annual CO2 offset</span>
+                </div>
+              </div>
+
+              {/* PV String Split + Live Power Trace */}
               <Card variant="card" width="full" className="hv-card-pad">
                 <div className="hv-card-head-row">
                   <CardHeader
-                    title={chartMode === "power" ? "Power Output (AC vs DC)" : "Grid Voltage"}
+                    title={chartMode === "power" ? "Solar & Consumption Power" : "Grid Voltage"}
                     subtitle={`${readings.length} readings · ${granularity} · ${range.toUpperCase()}`}
                   />
                   <div className="hv-toolbar">
@@ -727,6 +782,28 @@ export default function App() {
                   </div>
                 </div>
 
+                {pvSplitData && (
+                  <div>
+                    <div className="hv-string-meta">
+                      <span>
+                        PV1: {Math.round(latest?.summary.pv1_w ?? 0)} W ({(latest?.summary.pv1_v ?? 0).toFixed(1)} V /{" "}
+                        {(latest?.summary.pv1_a ?? 0).toFixed(2)} A)
+                      </span>
+                      <span>
+                        PV2: {Math.round(latest?.summary.pv2_w ?? 0)} W ({(latest?.summary.pv2_v ?? 0).toFixed(1)} V /{" "}
+                        {(latest?.summary.pv2_a ?? 0).toFixed(2)} A)
+                      </span>
+                    </div>
+                    <SingleStackedBar
+                      data={pvSplitData}
+                      categoryKey="string"
+                      dataKey="watts"
+                      customPalette={chartPalette}
+                      legend={false}
+                    />
+                  </div>
+                )}
+
                 {readings.length >= 2 ? (
                   chartMode === "power" ? (
                     <AreaChart
@@ -738,7 +815,7 @@ export default function App() {
                       highlight
                       grid
                       showYAxis
-                      height={270}
+                      height={260}
                       customPalette={chartPalette}
                       xAxisLabel="Local Time"
                       yAxisLabel="Watts"
@@ -753,7 +830,7 @@ export default function App() {
                       highlight
                       grid
                       showYAxis
-                      height={270}
+                      height={260}
                       customPalette={voltPalette}
                       xAxisLabel="Local Time"
                       yAxisLabel="Volts"
@@ -809,7 +886,7 @@ export default function App() {
                     ) : (
                       <TableRow>
                         <TableCell colSpan={5} className="hv-empty">
-                          No registers decoded in this subsystem yet.
+                          No readings in this category yet.
                         </TableCell>
                       </TableRow>
                     )}
@@ -819,76 +896,341 @@ export default function App() {
             </>
           )}
 
-          {/* VIEW 2: REPORTS */}
-          {view === "openui" && (
+          {/* VIEW 2: REPORTS (DAY / MONTH / YEAR / TOTAL / CUSTOM + 4 PARAMETER FILTERS) */}
+          {view === "reports" && (
             <>
               <header className="hv-view-head">
                 <h1>Reports</h1>
-                <div className="hv-toolbar">
-                  <div className="hv-segmented" role="group" aria-label="Report window">
-                    {(["1h", "6h", "24h", "7d"] as const).map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        className={`hv-seg-btn${range === r ? " active" : ""}`}
-                        onClick={() => setRange(r)}
-                      >
-                        {r.toUpperCase()}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <span className="hv-view-meta">
+                  {reportData ? `${reportData.period_label} · Unit: ${reportData.unit}` : "Select period and parameters"}
+                </span>
               </header>
 
               <Card variant="card" width="full" className="hv-card-pad">
-                <form
-                  className="hv-query-bar"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    runOpenuiQuery(openuiQueryInput);
-                  }}
-                >
-                  <Input
-                    size="medium"
-                    placeholder="Search a report: PV strings, grid voltage, thermal efficiency, daily yield..."
-                    value={openuiQueryInput}
-                    onChange={(e) => setOpenuiQueryInput(e.target.value)}
-                  />
-                  <Button type="submit" variant="primary" size="small" iconLeft={<Search size={14} />}>
-                    Show Report
-                  </Button>
-                </form>
+                <div className="hv-report-controls">
+                  <div className="hv-report-row">
+                    <div className="hv-segmented" role="group" aria-label="Report period">
+                      {(
+                        [
+                          ["day", "Day"],
+                          ["month", "Month"],
+                          ["year", "Year"],
+                          ["total", "Total"],
+                          ["custom", "Custom Cycle"],
+                        ] as const
+                      ).map(([m, label]) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`hv-seg-btn${reportMode === m ? " active" : ""}`}
+                          onClick={() => setReportMode(m)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
 
-                <div className="hv-preset-row">
-                  {REPORT_PRESETS.map((p) => (
-                    <Button
-                      key={p.id}
-                      variant={activeOpenuiTopic === p.id ? "primary" : "secondary"}
-                      size="extra-small"
-                      onClick={() => {
-                        setOpenuiQueryInput(p.label);
-                        runOpenuiQuery(p.query);
-                      }}
-                    >
-                      {p.label}
-                    </Button>
-                  ))}
+                    <div className="hv-date-range">
+                      {reportMode === "day" && (
+                        <input
+                          type="date"
+                          className="hv-date-input"
+                          aria-label="Report date"
+                          value={reportDate}
+                          onChange={(e) => setReportDate(e.target.value)}
+                        />
+                      )}
+                      {reportMode === "month" && (
+                        <input
+                          type="month"
+                          className="hv-date-input"
+                          aria-label="Report month"
+                          value={reportDate.slice(0, 7)}
+                          onChange={(e) => setReportDate(`${e.target.value}-01`)}
+                        />
+                      )}
+                      {reportMode === "year" && (
+                        <input
+                          type="number"
+                          min={2010}
+                          max={2099}
+                          className="hv-date-input"
+                          aria-label="Report year"
+                          style={{ width: 92 }}
+                          value={reportDate.slice(0, 4)}
+                          onChange={(e) => setReportDate(`${e.target.value}-01-01`)}
+                        />
+                      )}
+                      {reportMode === "custom" && (
+                        <>
+                          <span className="hv-hint">From</span>
+                          <input
+                            type="date"
+                            className="hv-date-input"
+                            aria-label="Cycle start date"
+                            value={customFrom}
+                            onChange={(e) => setCustomFrom(e.target.value)}
+                          />
+                          <span className="hv-hint">to</span>
+                          <input
+                            type="date"
+                            className="hv-date-input"
+                            aria-label="Cycle end date"
+                            value={customTo}
+                            onChange={(e) => setCustomTo(e.target.value)}
+                          />
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="hv-param-group" role="group" aria-label="Power parameters">
+                    {paramDefs.map((p) => {
+                      const checked = selectedParams[p.key];
+                      return (
+                        <label
+                          key={p.key}
+                          className={`hv-param-chip${checked ? " checked" : ""}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleParam(p.key)}
+                            style={{ margin: 0, accentColor: p.color }}
+                          />
+                          <span className="hv-param-swatch" style={{ background: p.color }} />
+                          <span>{p.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
               </Card>
 
-              <div className="hv-openui-canvas">
-                <Renderer library={openuiLibrary} response={openuiSpec} />
+              <Card variant="card" width="full" className="hv-card-pad">
+                <CardHeader
+                  title={`Energy & Power Graph (${reportData?.period_label ?? ""})`}
+                  subtitle={activeParams.map((p) => p.label).join(" · ")}
+                />
+                {reportChartData.length > 0 ? (
+                  reportData?.chart_type === "area" ? (
+                    <AreaChart
+                      data={reportChartData}
+                      categoryKey="period"
+                      variant="natural"
+                      condensed
+                      crosshair
+                      highlight
+                      grid
+                      showYAxis
+                      height={290}
+                      customPalette={reportPalette}
+                      xAxisLabel="Time"
+                      yAxisLabel={reportData.unit}
+                    />
+                  ) : (
+                    <BarChart
+                      data={reportChartData}
+                      categoryKey="period"
+                      variant="grouped"
+                      condensed
+                      grid
+                      showYAxis
+                      height={290}
+                      barRadius={3}
+                      customPalette={reportPalette}
+                      xAxisLabel="Period"
+                      yAxisLabel={reportData?.unit ?? "kWh"}
+                    />
+                  )
+                ) : (
+                  <div className="hv-empty">
+                    No data recorded for this period. Try switching to another date or launch Demo Mode.
+                  </div>
+                )}
+              </Card>
+
+              {/* Selected Period Totals */}
+              <div className="hv-kpi-row" aria-label="Period energy totals">
+                <div className="hv-kpi-cell">
+                  <span className="hv-label">Period Production</span>
+                  <div className="hv-kpi-val">
+                    {(reportData?.totals.production_kwh ?? 0).toFixed(2)} <small>kWh</small>
+                  </div>
+                </div>
+                <div className="hv-kpi-cell">
+                  <span className="hv-label">Period Consumption</span>
+                  <div className="hv-kpi-val">
+                    {(reportData?.totals.consumption_kwh ?? 0).toFixed(2)} <small>kWh</small>
+                  </div>
+                </div>
+                <div className="hv-kpi-cell">
+                  <span className="hv-label">Period Feed-in</span>
+                  <div className="hv-kpi-val">
+                    {(reportData?.totals.feed_in_kwh ?? 0).toFixed(2)} <small>kWh</small>
+                  </div>
+                </div>
+                <div className="hv-kpi-cell">
+                  <span className="hv-label">Period Purchase</span>
+                  <div className="hv-kpi-val">
+                    {(reportData?.totals.purchase_kwh ?? 0).toFixed(2)} <small>kWh</small>
+                  </div>
+                </div>
+              </div>
+
+              {/* Operation Statistics */}
+              <Card variant="card" width="full" className="hv-card-pad">
+                <CardHeader title="Operation Statistics" subtitle="Lifetime generation and environmental impact" />
+                <div className="hv-kpi-row">
+                  <div className="hv-kpi-cell">
+                    <span className="hv-label">Running Days</span>
+                    <div className="hv-kpi-val">
+                      {operation?.running_days ?? 0} <small>days</small>
+                    </div>
+                  </div>
+                  <div className="hv-kpi-cell">
+                    <span className="hv-label">Total Production</span>
+                    <div className="hv-kpi-val">
+                      {operation ? operation.total_production_mwh.toFixed(3) : "0.000"} <small>MWh</small>
+                    </div>
+                  </div>
+                  <div className="hv-kpi-cell">
+                    <span className="hv-label">CO2 Reduction</span>
+                    <div className="hv-kpi-val">
+                      {co2Display.val} <small>{co2Display.unit}</small>
+                    </div>
+                  </div>
+                  <div className="hv-kpi-cell">
+                    <span className="hv-label">Equivalent Trees Planted</span>
+                    <div className="hv-kpi-val">
+                      {operation ? Math.round(operation.trees_planted).toLocaleString() : "0"} <small>trees</small>
+                    </div>
+                  </div>
+                </div>
+              </Card>
+            </>
+          )}
+
+          {/* VIEW 3: DEVICES (INVERTER & LOGGER WITH SERIAL NUMBERS) */}
+          {view === "devices" && (
+            <>
+              <header className="hv-view-head">
+                <h1>Devices</h1>
+                <span className="hv-view-meta">Inverter and Wi-Fi data logger hardware</span>
+              </header>
+
+              <div className="hv-two-col">
+                <Card variant="card" width="full" className="hv-card-pad">
+                  <div className="hv-card-head-row">
+                    <CardHeader
+                      title={devicesData?.inverter.name || "Solar Inverter"}
+                      subtitle={devicesData?.inverter.brand || "Inverter"}
+                    />
+                    <Tag
+                      text={devicesData?.inverter.state || "Offline"}
+                      size="sm"
+                      variant={devicesData?.inverter.state === "Normal" ? "success" : "neutral"}
+                    />
+                  </div>
+
+                  <div className="hv-device-list">
+                    <div className="hv-device-row">
+                      <span>Inverter Serial Number (SN)</span>
+                      <strong className="hv-mono">{devicesData?.inverter.serial_number || "Not set"}</strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>Profile</span>
+                      <strong className="hv-mono">{devicesData?.inverter.profile_id || "--"}</strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>Modbus Slave ID</span>
+                      <strong className="hv-mono">{devicesData?.inverter.slave_id ?? 1}</strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>Rated Array Capacity</span>
+                      <strong>
+                        {devicesData?.inverter.rated_kwp ? `${devicesData.inverter.rated_kwp} kWp` : "Not set"}
+                      </strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>CT / Consumption Meter</span>
+                      <strong>{devicesData?.inverter.supports_meter ? "Available" : "Production only"}</strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>Live Output / Temperature</span>
+                      <strong>
+                        {Math.round(devicesData?.inverter.power_w ?? 0)} W · {(devicesData?.inverter.temp_c ?? 0).toFixed(1)} °C
+                      </strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>Lifetime Production</span>
+                      <strong>{(devicesData?.inverter.total_production_mwh ?? 0).toFixed(3)} MWh</strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>Running Days</span>
+                      <strong>{devicesData?.inverter.running_days ?? 0} days</strong>
+                    </div>
+                  </div>
+                </Card>
+
+                <Card variant="card" width="full" className="hv-card-pad">
+                  <div className="hv-card-head-row">
+                    <CardHeader
+                      title={devicesData?.logger.type || "Wi-Fi Logger"}
+                      subtitle="Local network telemetry bridge"
+                    />
+                    <Tag text={statusLabel} size="sm" variant={statusTagVariant} />
+                  </div>
+
+                  <div className="hv-device-list">
+                    <div className="hv-device-row">
+                      <span>Logger Serial Number (SN)</span>
+                      <strong className="hv-mono">{devicesData?.logger.serial_number || "Not set"}</strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>Local IP Address</span>
+                      <strong className="hv-mono">{devicesData?.logger.ip || "Not configured"}</strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>TCP Port</span>
+                      <strong className="hv-mono">{devicesData?.logger.port ?? 8899}</strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>Protocol</span>
+                      <strong>{devicesData?.logger.protocol || "Solarman V5 (Read-Only)"}</strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>Response Latency</span>
+                      <strong className="hv-mono">
+                        {devicesData?.logger.latency_ms != null ? `${devicesData.logger.latency_ms} ms` : "--"}
+                      </strong>
+                    </div>
+                    <div className="hv-device-row">
+                      <span>Last Successful Poll</span>
+                      <strong className="hv-mono">{shortTime(devicesData?.logger.last_poll_at)}</strong>
+                    </div>
+                  </div>
+
+                  <div className="hv-actions-row">
+                    <Button variant="secondary" size="small" onClick={() => setView("setup")}>
+                      Edit Device Settings
+                    </Button>
+                    <Button variant="primary" size="small" onClick={handlePollOnce} disabled={busyPoll}>
+                      {busyPoll ? "Polling..." : "Poll Now"}
+                    </Button>
+                  </div>
+                </Card>
               </div>
             </>
           )}
 
-          {/* VIEW 3: ANALYTICS & YIELD */}
+          {/* VIEW 4: ANALYTICS */}
           {view === "analytics" && (
             <>
               <header className="hv-view-head">
-                <h1>Analytics &amp; Yield</h1>
+                <h1>Analytics</h1>
                 <span className="hv-view-meta">
-                  Window: {range.toUpperCase()} · {analytics?.sample_count ?? 0} samples
+                  Window: {range.toUpperCase()} · {analytics?.sample_count ?? 0} readings
                 </span>
               </header>
 
@@ -928,12 +1270,12 @@ export default function App() {
                   </span>
                 </div>
                 <div className="hv-kpi-cell">
-                  <span className="hv-label">Sampling Integrity</span>
+                  <span className="hv-label">Data Coverage</span>
                   <div className="hv-kpi-val">
                     {analytics ? analytics.sampling.coverage_pct.toFixed(1) : "--"} <small>%</small>
                   </div>
                   <span className="hv-sub-line">
-                    Median Δt: {analytics?.sampling.median_interval_s ?? "--"} s · Gaps: {analytics?.sampling.gap_count ?? 0}
+                    Median interval: {analytics?.sampling.median_interval_s ?? "--"} s · Gaps: {analytics?.sampling.gap_count ?? 0}
                   </span>
                 </div>
               </div>
@@ -946,8 +1288,8 @@ export default function App() {
                 <Table className="hv-tnum">
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Signal</TableHead>
-                      <TableHead align="right">Samples</TableHead>
+                      <TableHead>Metric</TableHead>
+                      <TableHead align="right">Readings</TableHead>
                       <TableHead align="right">Min</TableHead>
                       <TableHead align="right">P50</TableHead>
                       <TableHead align="right">Mean</TableHead>
@@ -988,7 +1330,7 @@ export default function App() {
                     ) : (
                       <TableRow>
                         <TableCell colSpan={10} className="hv-empty">
-                          Collect telemetry samples to compute distributions.
+                          Collect readings to compute electrical statistics.
                         </TableCell>
                       </TableRow>
                     )}
@@ -1000,7 +1342,7 @@ export default function App() {
                 <Card variant="card" width="full" className="hv-card-pad">
                   <div className="hv-card-head-row">
                     <CardHeader
-                      title="Daily Lifetime Yield"
+                      title="Daily Yield"
                       subtitle={`${rollups.length} day(s) · Sum ${rollups.reduce((a, r) => a + r.energy_kwh, 0).toFixed(2)} kWh`}
                     />
                     <div className="hv-segmented" role="group" aria-label="Daily window">
@@ -1031,7 +1373,7 @@ export default function App() {
                       yAxisLabel="kWh"
                     />
                   ) : (
-                    <div className="hv-empty">No daily rollups archived yet.</div>
+                    <div className="hv-empty">No daily totals recorded yet.</div>
                   )}
                 </Card>
 
@@ -1055,7 +1397,7 @@ export default function App() {
                         <div className="hv-kv-val">{analytics.solar_geometry.clear_sky_ghi_wm2} W/m²</div>
                       </div>
                       <div className="hv-kv-item">
-                        <span className="hv-label">Kasten-Young Air Mass</span>
+                        <span className="hv-label">Air Mass</span>
                         <div className="hv-kv-val">{analytics.solar_geometry.air_mass ?? "Night"}</div>
                       </div>
                       <div className="hv-kv-item">
@@ -1077,7 +1419,7 @@ export default function App() {
             </>
           )}
 
-          {/* VIEW 4: ARCHIVE & EXPORT */}
+          {/* VIEW 5: ARCHIVE & EXPORT */}
           {view === "archive" && (
             <>
               <header className="hv-view-head">
@@ -1226,15 +1568,15 @@ export default function App() {
               </div>
 
               <Card variant="card" width="full" className="hv-card-pad">
-                <CardHeader title="Recent Archived Rows" subtitle="Latest 50 records in the active window" />
+                <CardHeader title="Recent Saved Readings" subtitle="Latest 50 records in the active window" />
                 <Table className="hv-tnum">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Local Time</TableHead>
                       <TableHead>Mode</TableHead>
-                      <TableHead align="right">AC (W)</TableHead>
-                      <TableHead align="right">DC (W)</TableHead>
-                      <TableHead align="right">Eff (%)</TableHead>
+                      <TableHead align="right">Solar (W)</TableHead>
+                      <TableHead align="right">Load (W)</TableHead>
+                      <TableHead align="right">Feed-in (W)</TableHead>
                       <TableHead align="right">Daily (kWh)</TableHead>
                       <TableHead align="right">Grid (V)</TableHead>
                       <TableHead align="right">Temp (°C)</TableHead>
@@ -1256,8 +1598,8 @@ export default function App() {
                               />
                             </TableCell>
                             <TableCell align="right"><strong>{Math.round(r.summary.power_w)}</strong></TableCell>
-                            <TableCell align="right">{Math.round(r.summary.dc_power_w)}</TableCell>
-                            <TableCell align="right">{r.summary.efficiency_pct.toFixed(1)}</TableCell>
+                            <TableCell align="right">{Math.round(r.summary.load_w)}</TableCell>
+                            <TableCell align="right">{Math.round(r.summary.feed_in_w)}</TableCell>
                             <TableCell align="right">{r.summary.daily_kwh.toFixed(2)}</TableCell>
                             <TableCell align="right">{r.summary.grid_v.toFixed(1)}</TableCell>
                             <TableCell align="right">{r.summary.temp_c.toFixed(1)}</TableCell>
@@ -1266,7 +1608,7 @@ export default function App() {
                     ) : (
                       <TableRow>
                         <TableCell colSpan={8} className="hv-empty">
-                          No archived records yet.
+                          No saved readings yet.
                         </TableCell>
                       </TableRow>
                     )}
@@ -1276,7 +1618,7 @@ export default function App() {
             </>
           )}
 
-          {/* VIEW 5: REGISTER PROBE */}
+          {/* VIEW 6: REGISTER PROBE */}
           {view === "probe" && (
             <>
               <header className="hv-view-head">
@@ -1391,7 +1733,7 @@ export default function App() {
             </>
           )}
 
-          {/* VIEW 6: HARDWARE SETUP */}
+          {/* VIEW 7: HARDWARE SETUP */}
           {view === "setup" && formCfg && (
             <>
               <header className="hv-view-head">
@@ -1469,7 +1811,7 @@ export default function App() {
                     </div>
 
                     <div className="hv-field">
-                      <Label htmlFor="cfg-sn">10-Digit Logger Serial</Label>
+                      <Label htmlFor="cfg-sn">10-Digit Logger Serial (SN)</Label>
                       <Input
                         id="cfg-sn"
                         size="small"
@@ -1481,6 +1823,17 @@ export default function App() {
                             logger_serial: Number(e.target.value.replace(/\D/g, "")) || 0,
                           })
                         }
+                      />
+                    </div>
+
+                    <div className="hv-field">
+                      <Label htmlFor="cfg-inv-sn">Inverter Serial Number (SN)</Label>
+                      <Input
+                        id="cfg-inv-sn"
+                        size="small"
+                        placeholder="Printed on inverter label"
+                        value={formCfg.inverter_sn || ""}
+                        onChange={(e) => setFormCfg({ ...formCfg, inverter_sn: e.target.value })}
                       />
                     </div>
 
@@ -1505,20 +1858,6 @@ export default function App() {
                         size="small"
                         value={formCfg.poll_interval}
                         onChange={(e) => setFormCfg({ ...formCfg, poll_interval: Number(e.target.value) || 15 })}
-                      />
-                    </div>
-
-                    <div className="hv-field">
-                      <Label htmlFor="cfg-timeout">TCP Timeout (s)</Label>
-                      <Input
-                        id="cfg-timeout"
-                        type="number"
-                        min={1}
-                        max={30}
-                        step={0.5}
-                        size="small"
-                        value={formCfg.timeout_seconds}
-                        onChange={(e) => setFormCfg({ ...formCfg, timeout_seconds: Number(e.target.value) || 5 })}
                       />
                     </div>
 
@@ -1559,6 +1898,33 @@ export default function App() {
                           </SelectContent>
                         </Select>
                       </div>
+                    </div>
+
+                    <div className="hv-field">
+                      <Label htmlFor="cfg-install">Install Date (Running Days)</Label>
+                      <Input
+                        id="cfg-install"
+                        type="date"
+                        size="small"
+                        value={formCfg.install_date || ""}
+                        onChange={(e) => setFormCfg({ ...formCfg, install_date: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="hv-field">
+                      <Label htmlFor="cfg-co2">CO2 Factor (kg / kWh)</Label>
+                      <Input
+                        id="cfg-co2"
+                        type="number"
+                        min={0.01}
+                        max={2}
+                        step={0.01}
+                        size="small"
+                        value={formCfg.co2_factor_kg_per_kwh}
+                        onChange={(e) =>
+                          setFormCfg({ ...formCfg, co2_factor_kg_per_kwh: Number(e.target.value) || 0.71 })
+                        }
+                      />
                     </div>
 
                     <div className="hv-field">

@@ -173,6 +173,24 @@ class ArchiveAndApiTests(unittest.TestCase):
                 daily_res = json.loads(opener.open(f"{base}/api/daily?days=30").read())
                 self.assertGreaterEqual(len(daily_res["rollups"]), 5)
 
+                # Test flexible Reports API across all 5 period modes
+                for mode in ("day", "month", "year", "total", "custom"):
+                    rep = json.loads(opener.open(f"{base}/api/report?mode={mode}").read())
+                    self.assertEqual(rep["mode"], mode)
+                    self.assertIn("totals", rep)
+                    self.assertIn("operation", rep)
+                    self.assertGreater(rep["operation"]["running_days"], 0)
+                    self.assertGreater(rep["operation"]["total_production_mwh"], 0)
+                    self.assertGreater(rep["operation"]["co2_reduction_kg"], 0)
+                    self.assertGreater(rep["operation"]["trees_planted"], 0)
+
+                # Test Devices API
+                devs = json.loads(opener.open(f"{base}/api/devices").read())
+                self.assertIn("inverter", devs)
+                self.assertIn("logger", devs)
+                self.assertIn("serial_number", devs["inverter"])
+                self.assertIn("serial_number", devs["logger"])
+
                 openui_res = json.loads(opener.open(f"{base}/api/openui/spec?range=24h").read())
                 self.assertEqual(openui_res["topic"], "overview")
                 self.assertIn("root = Stack(", openui_res["spec"])

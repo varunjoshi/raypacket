@@ -50,7 +50,9 @@ Most residential solar Wi-Fi data loggers ship telemetry to external vendor clou
 * **Automatic LAN Discovery:** Finds Solarman V5 loggers on your Wi-Fi via `UDP 48899` broadcast (`WIFIKIT-214028-READ`) plus a fast parallel `TCP 8899` local subnet probe.
 * **Universal Inverter Support:** Built-in register maps for major Solarman-compatible inverters plus a live **Register Probe** and raw Solarman V5 TX/RX hex frame viewer to map any inverter model.
 * **Precision Electrical Analytics:** Live DC-to-AC conversion efficiency, PV1/PV2 string split, trapezoidal energy integration (`∫ P dt`), distribution statistics (`Min`, `P50`, `Mean`, `P90`, `P95`, `P99`, `Max`, `σ`), grid voltage/frequency excursion tracking, sampling completeness, and offline sun-position / clear-sky modeling.
-* **Interactive Reports:** On-demand local reports for PV strings, grid quality, thermal and efficiency performance, daily yield, and storage health.
+* **Live Power Flow Diagram:** Animated topology showing Total PV, Inverter (center), Grid (top, bidirectional feed-in and purchase), and Total Load (bottom), paired with Daily Production, Daily Purchase, Daily Feed-in, and Daily Consumption counters.
+* **Flexible Reports & Operation Stats:** Filter `Day`, `Month`, `Year`, `Total`, and custom `From -> To` date cycles across Solar Power, Consumption Power, Feed-in Power, and Purchasing Power, plus Running Days, Total Production (`MWh`), CO2 Reduction, and Equivalent Trees Planted.
+* **Devices View:** Displays both Inverter and Wi-Fi Logger serial numbers, status, latency, and connection diagnostics.
 * **Lifetime Archival & Portability:** Local SQLite database with WAL mode, automatic daily rollups, wide CSV (`raw`, `hourly`, `daily`), full-register NDJSON exports, atomic online `.db` backups, and deduplicated CSV/NDJSON archive merge.
 * **Air-Gap Compatible:** Once local polling works, you can block outbound internet access for your logger IP in your router firewall and continue collecting data indefinitely.
 
@@ -127,6 +129,8 @@ All endpoints are served locally with zero external network calls:
 | `GET /api/status` | Active configuration, poller state, latest reading, and storage health |
 | `GET /api/history?range=24h&granularity=raw\|5m\|1h` | Time-series readings and electrical distribution analytics |
 | `GET /api/daily?days=30\|365\|all` | Daily energy, peak power, efficiency, and temperature rollups |
+| `GET /api/report?mode=day\|month\|year\|total\|custom` | Flexible period report (`date`, `from`, `to`) with 4-way power/energy series and operation stats |
+| `GET /api/devices` | Inverter and Wi-Fi Logger hardware metadata, serial numbers, and connection status |
 | `GET /api/export.csv?range=all&granularity=raw\|hourly\|daily` | Standardized wide RFC-4180 CSV with UTC + local ISO-8601 timestamps and Unix epochs |
 | `GET /api/export.ndjson?range=all` | Newline-delimited JSON including every decoded Modbus register |
 | `GET /api/backup.db` | Atomic online SQLite backup safe during live polling |

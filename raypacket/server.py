@@ -15,7 +15,7 @@ from . import APP_NAME, __version__
 from .analytics import compute_window_analytics, downsample_readings
 from .openui_lang import build_openui_telemetry_spec
 from .poller import TelemetryPoller
-from .profiles import list_profiles
+from .profiles import get_profile, list_profiles
 from .protocol import SolarmanV5Client, discover_loggers
 from .storage import ConfigStore, TelemetryStore
 
@@ -123,7 +123,71 @@ def create_handler(
                         "poller": poller.get_status(),
                         "latest": telemetry_store.get_latest(include_demo=include_demo),
                         "archive": telemetry_store.get_archive_health(include_demo=include_demo),
+                        "operation": telemetry_store.get_operation_stats(cfg, include_demo=include_demo),
                         "profiles": list_profiles(),
+                    }
+                )
+                return
+
+            if path == "/api/report":
+                cfg = config_store.get()
+                include_demo = bool(cfg.get("demo_mode", False)) or (qs.get("include_demo", ["0"])[0] == "1")
+                mode = qs.get("mode", ["day"])[0]
+                ref_date = qs.get("date", [None])[0]
+                date_from = qs.get("from", [None])[0]
+                date_to = qs.get("to", [None])[0]
+                report = telemetry_store.get_report_data(
+                    mode=mode,
+                    ref_date=ref_date,
+                    date_from=date_from,
+                    date_to=date_to,
+                    include_demo=include_demo,
+                )
+                operation = telemetry_store.get_operation_stats(cfg, include_demo=include_demo)
+                self._send_json({**report, "operation": operation})
+                return
+
+            if path == "/api/devices":
+                cfg = config_store.get()
+                include_demo = bool(cfg.get("demo_mode", False)) or (qs.get("include_demo", ["0"])[0] == "1")
+                profile = get_profile(str(cfg.get("profile_id", "sofar_ktlx")))
+                latest = telemetry_store.get_latest(include_demo=include_demo)
+                poller_st = poller.get_status()
+                op = telemetry_store.get_operation_stats(cfg, include_demo=include_demo)
+                latest_sum = (latest.get("summary") or {}) if isinstance(latest, dict) else {}
+                demo = bool(cfg.get("demo_mode", False))
+                self._send_json(
+                    {
+                        "inverter": {
+                            "name": profile.name,
+                            "brand": profile.brand,
+                            "profile_id": profile.id,
+                            "serial_number": str(cfg.get("inverter_sn") or ("DEMO-INV-001" if demo else "Not set")),
+                            "rated_kwp": float(cfg.get("rated_kwp", 0.0) or 0.0),
+                            "slave_id": int(cfg.get("slave_id", 1) or 1),
+                            "supports_meter": profile.supports_meter or demo,
+                            "state": str(latest_sum.get("state") or ("Offline" if not latest else "Online")),
+                            "temp_c": float(latest_sum.get("temp_c", 0.0) or 0.0),
+                            "power_w": float(latest_sum.get("power_w", 0.0) or 0.0),
+                            "total_production_mwh": op["total_production_mwh"],
+                            "running_days": op["running_days"],
+                        },
+                        "logger": {
+                            "type": "Solarman V5 Wi-Fi Data Logger",
+                            "serial_number": (
+                                str(cfg.get("logger_serial"))
+                                if int(cfg.get("logger_serial", 0) or 0) > 0
+                                else ("DEMO-LOG-001" if demo else "Not set")
+                            ),
+                            "ip": str(cfg.get("logger_ip") or ("127.0.0.1 (Demo)" if demo else "Not configured")),
+                            "port": int(cfg.get("logger_port", 8899) or 8899),
+                            "protocol": "Solarman V5 / Modbus RTU (Read-Only)",
+                            "status": poller_st["state"],
+                            "running": poller_st["running"],
+                            "latency_ms": poller_st["last_latency_ms"],
+                            "last_poll_at": poller_st["last_poll_at"],
+                            "last_error": poller_st["last_error"],
+                        },
                     }
                 )
                 return
