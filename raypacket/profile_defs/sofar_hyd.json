@@ -1,0 +1,52 @@
+{
+  "id": "sofar_hyd",
+  "order": 15,
+  "name": "Sofar HYD-EP / G3 Hybrid Inverter",
+  "brand": "Sofar Solar",
+  "description": "Sofar HYD hybrid inverters (3K-20KTL-3PH / EP) with PV strings, battery, grid PCC meter, and home load.",
+  "default_function_code": 3,
+  "supports_meter": true,
+  "blocks": [
+    { "start": 1028, "count": 40, "function_code": 3, "optional": false },
+    { "start": 1156, "count": 26, "function_code": 3, "optional": false },
+    { "start": 1412, "count": 14, "function_code": 3, "optional": false },
+    { "start": 1668, "count": 20, "function_code": 3, "optional": false },
+    { "start": 1093, "count": 7, "function_code": 3, "optional": true }
+  ],
+  "registers": [
+    {
+      "key": "operating_state",
+      "label": "Inverter State",
+      "address": 1028,
+      "group": "status",
+      "role": "state",
+      "enum_map": {
+        "0": "Waiting",
+        "1": "Detection",
+        "2": "Grid-Connected",
+        "3": "Emergency",
+        "4": "Recoverable Fault",
+        "5": "Permanent Fault"
+      }
+    },
+    { "key": "inverter_temp", "label": "Inverter Temp", "address": 1048, "unit": "°C", "scale": 1.0, "signed": true, "group": "status", "role": "temp_c" },
+    { "key": "inverter_sn", "label": "Inverter Serial", "address": 1093, "size": 7, "data_type": "ascii", "group": "status", "role": "inverter_sn" },
+    { "key": "grid_frequency", "label": "Grid Frequency", "address": 1156, "unit": "Hz", "scale": 0.01, "group": "grid", "role": "grid_hz" },
+    { "key": "ac_output_power", "label": "AC Output Power", "address": 1157, "unit": "W", "scale": 10.0, "signed": true, "group": "generation", "role": "power_w" },
+    { "key": "grid_power", "label": "Grid Power (+Buy / -Sell)", "address": 1160, "unit": "W", "scale": 10.0, "signed": true, "group": "grid", "role": "grid_power_w" },
+    { "key": "load_power", "label": "Total Load Power", "address": 1167, "unit": "W", "scale": 10.0, "signed": true, "group": "grid", "role": "load_w" },
+    { "key": "grid_voltage", "label": "Grid Voltage", "address": 1165, "unit": "V", "scale": 0.1, "group": "grid", "role": "grid_v" },
+    { "key": "grid_current", "label": "Grid Current", "address": 1166, "unit": "A", "scale": 0.01, "group": "grid", "role": "grid_a" },
+    { "key": "pv1_voltage", "label": "PV1 Voltage", "address": 1412, "unit": "V", "scale": 0.1, "group": "pv", "role": "pv1_v" },
+    { "key": "pv1_current", "label": "PV1 Current", "address": 1413, "unit": "A", "scale": 0.01, "group": "pv", "role": "pv1_a" },
+    { "key": "pv1_power", "label": "PV1 Power", "address": 1414, "unit": "W", "scale": 10.0, "group": "pv", "role": "pv1_w" },
+    { "key": "pv2_voltage", "label": "PV2 Voltage", "address": 1415, "unit": "V", "scale": 0.1, "group": "pv", "role": "pv2_v" },
+    { "key": "pv2_current", "label": "PV2 Current", "address": 1416, "unit": "A", "scale": 0.01, "group": "pv", "role": "pv2_a" },
+    { "key": "pv2_power", "label": "PV2 Power", "address": 1417, "unit": "W", "scale": 10.0, "group": "pv", "role": "pv2_w" },
+    { "key": "daily_generation", "label": "Daily PV Energy", "address": 1668, "unit": "kWh", "scale": 0.01, "size": 2, "group": "generation", "role": "daily_kwh" },
+    { "key": "total_generation", "label": "Total PV Energy", "address": 1670, "unit": "kWh", "scale": 0.1, "size": 2, "group": "generation", "role": "total_kwh" },
+    { "key": "daily_consumption", "label": "Daily Consumption", "address": 1672, "unit": "kWh", "scale": 0.01, "size": 2, "group": "grid", "role": "daily_consumption_kwh" },
+    { "key": "daily_purchase", "label": "Daily Grid Purchase", "address": 1676, "unit": "kWh", "scale": 0.01, "size": 2, "group": "grid", "role": "daily_purchase_kwh" },
+    { "key": "daily_feed_in", "label": "Daily Grid Feed-in", "address": 1680, "unit": "kWh", "scale": 0.01, "size": 2, "group": "grid", "role": "daily_feed_in_kwh" }
+  ]
+}

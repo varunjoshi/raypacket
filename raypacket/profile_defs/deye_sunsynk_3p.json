@@ -1,0 +1,47 @@
+{
+  "id": "deye_sunsynk_3p",
+  "order": 25,
+  "name": "Deye / Sunsynk 3-Phase Hybrid",
+  "brand": "Deye / Sunsynk",
+  "description": "Three-phase hybrid inverters (SUN-5K to 20K-SG04LP3 / SG01HP3) with 4-way flow, battery, and Inverter SN.",
+  "default_function_code": 3,
+  "supports_meter": true,
+  "blocks": [
+    { "start": 0, "count": 10, "function_code": 3, "optional": true },
+    { "start": 500, "count": 46, "function_code": 3, "optional": false },
+    { "start": 588, "count": 88, "function_code": 3, "optional": false }
+  ],
+  "registers": [
+    { "key": "inverter_sn", "label": "Inverter Serial", "address": 3, "size": 5, "data_type": "ascii", "group": "status", "role": "inverter_sn" },
+    {
+      "key": "operating_state",
+      "label": "Inverter State",
+      "address": 500,
+      "group": "status",
+      "role": "state",
+      "enum_map": {
+        "0": "Standby",
+        "1": "Self-Check",
+        "2": "Normal",
+        "3": "Alarm",
+        "4": "Fault"
+      }
+    },
+    { "key": "daily_purchase", "label": "Daily Grid Purchase", "address": 520, "unit": "kWh", "scale": 0.1, "group": "grid", "role": "daily_purchase_kwh" },
+    { "key": "daily_feed_in", "label": "Daily Grid Feed-in", "address": 521, "unit": "kWh", "scale": 0.1, "group": "grid", "role": "daily_feed_in_kwh" },
+    { "key": "daily_consumption", "label": "Daily Consumption", "address": 526, "unit": "kWh", "scale": 0.1, "group": "grid", "role": "daily_consumption_kwh" },
+    { "key": "daily_generation", "label": "Daily PV Energy", "address": 529, "unit": "kWh", "scale": 0.1, "group": "generation", "role": "daily_kwh" },
+    { "key": "total_generation", "label": "Total PV Energy", "address": 534, "unit": "kWh", "scale": 0.1, "size": 2, "low_word_first": true, "group": "generation", "role": "total_kwh" },
+    { "key": "inverter_temp", "label": "Inverter Temp", "address": 540, "unit": "°C", "scale": 0.1, "offset": -100.0, "signed": true, "group": "status", "role": "temp_c" },
+    { "key": "battery_soc", "label": "Battery SOC", "address": 588, "unit": "%", "scale": 1.0, "group": "battery" },
+    { "key": "battery_voltage", "label": "Battery Voltage", "address": 587, "unit": "V", "scale": 0.01, "group": "battery" },
+    { "key": "battery_power", "label": "Battery Power", "address": 590, "unit": "W", "scale": 1.0, "signed": true, "group": "battery" },
+    { "key": "grid_voltage", "label": "Grid Voltage L1", "address": 598, "unit": "V", "scale": 0.1, "group": "grid", "role": "grid_v" },
+    { "key": "grid_frequency", "label": "Grid Frequency", "address": 609, "unit": "Hz", "scale": 0.01, "group": "grid", "role": "grid_hz" },
+    { "key": "grid_power", "label": "Grid Power (+Buy / -Sell)", "address": 625, "unit": "W", "scale": 1.0, "signed": true, "group": "grid", "role": "grid_power_w" },
+    { "key": "ac_output_power", "label": "AC Output Power", "address": 636, "unit": "W", "scale": 1.0, "signed": true, "group": "generation", "role": "power_w" },
+    { "key": "load_power", "label": "Total Load Power", "address": 653, "unit": "W", "scale": 1.0, "signed": true, "group": "grid", "role": "load_w" },
+    { "key": "pv1_power", "label": "PV1 Power", "address": 672, "unit": "W", "scale": 1.0, "group": "pv", "role": "pv1_w" },
+    { "key": "pv2_power", "label": "PV2 Power", "address": 673, "unit": "W", "scale": 1.0, "group": "pv", "role": "pv2_w" }
+  ]
+}

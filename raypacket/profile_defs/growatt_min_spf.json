@@ -1,0 +1,37 @@
+{
+  "id": "growatt_min_spf",
+  "order": 40,
+  "name": "Growatt MIN / TL-X (Input Registers)",
+  "brand": "Growatt",
+  "description": "Growatt grid-tied and hybrid inverters using Modbus function code 0x04 input registers.",
+  "default_function_code": 4,
+  "supports_meter": false,
+  "blocks": [
+    { "start": 0, "count": 58, "function_code": 4, "optional": false },
+    { "start": 93, "count": 1, "function_code": 4, "optional": false }
+  ],
+  "registers": [
+    {
+      "key": "operating_state",
+      "label": "Inverter State",
+      "address": 0,
+      "group": "status",
+      "role": "state",
+      "enum_map": {
+        "0": "Waiting",
+        "1": "Normal",
+        "3": "Fault"
+      }
+    },
+    { "key": "pv1_voltage", "label": "PV1 Voltage", "address": 3, "unit": "V", "scale": 0.1, "group": "pv", "role": "pv1_v" },
+    { "key": "pv1_current", "label": "PV1 Current", "address": 4, "unit": "A", "scale": 0.1, "group": "pv", "role": "pv1_a" },
+    { "key": "pv2_voltage", "label": "PV2 Voltage", "address": 7, "unit": "V", "scale": 0.1, "group": "pv", "role": "pv2_v" },
+    { "key": "pv2_current", "label": "PV2 Current", "address": 8, "unit": "A", "scale": 0.1, "group": "pv", "role": "pv2_a" },
+    { "key": "ac_output_power", "label": "AC Output Power", "address": 35, "unit": "W", "scale": 0.1, "size": 2, "group": "generation", "role": "power_w" },
+    { "key": "grid_frequency", "label": "Grid Frequency", "address": 37, "unit": "Hz", "scale": 0.01, "group": "grid", "role": "grid_hz" },
+    { "key": "grid_voltage", "label": "Grid Voltage", "address": 38, "unit": "V", "scale": 0.1, "group": "grid", "role": "grid_v" },
+    { "key": "daily_generation", "label": "Daily Energy", "address": 53, "unit": "kWh", "scale": 0.1, "size": 2, "group": "generation", "role": "daily_kwh" },
+    { "key": "total_generation", "label": "Total Energy", "address": 55, "unit": "kWh", "scale": 0.1, "size": 2, "group": "generation", "role": "total_kwh" },
+    { "key": "inverter_temp", "label": "Inverter Temp", "address": 93, "unit": "°C", "scale": 0.1, "signed": true, "group": "status", "role": "temp_c" }
+  ]
+}

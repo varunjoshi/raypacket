@@ -17,8 +17,6 @@ import {
   Wifi,
 } from "lucide-react";
 import {
-  AreaChart,
-  BarChart,
   Button,
   Callout,
   Card,
@@ -27,7 +25,6 @@ import {
   IconButton,
   Input,
   Label,
-  LineChart,
   Select,
   SelectContent,
   SelectItem,
@@ -45,6 +42,7 @@ import {
   Tag,
   ThemeProvider,
 } from "@openuidev/react-ui";
+import { InteractiveChart } from "./components/InteractiveChart";
 import { PowerFlowDiagram } from "./components/PowerFlowDiagram";
 import { raypacketDarkTheme, raypacketLightTheme } from "./theme";
 import type {
@@ -151,6 +149,7 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [busyPoll, setBusyPoll] = useState(false);
   const [busyDemo, setBusyDemo] = useState(false);
+  const [detecting, setDetecting] = useState(false);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-hv-theme", theme);
@@ -250,28 +249,26 @@ export default function App() {
     });
   }, [reportData, activeParams]);
 
-  const reportPalette = useMemo(() => activeParams.map((p) => p.color), [activeParams]);
-
   const powerChartData = useMemo(() => {
-    const step = Math.max(1, Math.floor(readings.length / 48));
+    const step = Math.max(1, Math.floor(readings.length / 72));
     return readings
       .filter((_, idx) => idx % step === 0 || idx === readings.length - 1)
       .map((r) => ({
-        time: shortTime(r.timestamp).slice(0, 5),
+        time: range === "7d" ? `${r.date_local.slice(5)} ${shortTime(r.timestamp).slice(0, 5)}` : shortTime(r.timestamp).slice(0, 5),
         "Solar Output (W)": Math.round(r.summary.power_w || 0),
         "Consumption (W)": Math.round(r.summary.load_w || 0),
       }));
-  }, [readings]);
+  }, [readings, range]);
 
   const voltageChartData = useMemo(() => {
-    const step = Math.max(1, Math.floor(readings.length / 48));
+    const step = Math.max(1, Math.floor(readings.length / 72));
     return readings
       .filter((_, idx) => idx % step === 0 || idx === readings.length - 1)
       .map((r) => ({
-        time: shortTime(r.timestamp).slice(0, 5),
+        time: range === "7d" ? `${r.date_local.slice(5)} ${shortTime(r.timestamp).slice(0, 5)}` : shortTime(r.timestamp).slice(0, 5),
         "Grid Voltage (V)": Number((r.summary.grid_v || 0).toFixed(1)),
       }));
-  }, [readings]);
+  }, [readings, range]);
 
   const pvSplitData = useMemo(() => {
     const pv1 = Math.max(0, Math.round(latest?.summary.pv1_w || 0));
@@ -352,7 +349,7 @@ export default function App() {
 
   async function handleTestTcp() {
     if (!formCfg?.logger_ip.trim()) {
-      setSetupFeedback({ kind: "danger", msg: "Enter a Logger Local IP address first." });
+      setSetupFeedback({ kind: "danger", msg: "Enter a Device Local IP address first." });
       return;
     }
     setSetupFeedback({ kind: "info", msg: `Testing TCP ${formCfg.logger_ip}:${formCfg.logger_port}...` });
@@ -362,6 +359,7 @@ export default function App() {
         {
           method: "POST",
           body: JSON.stringify({
+            transport: formCfg.transport,
             logger_ip: formCfg.logger_ip,
             logger_port: formCfg.logger_port,
             timeout_seconds: 3,
@@ -378,6 +376,46 @@ export default function App() {
       }
     } catch (err) {
       setSetupFeedback({ kind: "danger", msg: (err as Error).message });
+    }
+  }
+
+  async function handleDetectProfile() {
+    if (!formCfg) return;
+    setDetecting(true);
+    setSetupFeedback({ kind: "info", msg: "Probing read-only signature registers to identify inverter..." });
+    try {
+      const res = await api<{
+        ok: boolean;
+        matched_profile_id: string;
+        matched_profile_name: string;
+        confidence: string;
+        inverter_sn: string;
+        reason: string;
+      }>("/api/detect-profile", {
+        method: "POST",
+        body: JSON.stringify({
+          transport: formCfg.transport,
+          logger_ip: formCfg.logger_ip,
+          logger_port: formCfg.logger_port,
+          logger_serial: formCfg.logger_serial,
+          slave_id: formCfg.slave_id,
+          timeout_seconds: formCfg.timeout_seconds,
+        }),
+      });
+      setFormCfg({
+        ...formCfg,
+        profile_id: res.matched_profile_id,
+        inverter_sn: res.inverter_sn || formCfg.inverter_sn,
+      });
+      const snNote = res.inverter_sn ? ` Inverter SN: ${res.inverter_sn}.` : "";
+      setSetupFeedback({
+        kind: res.confidence === "low" ? "info" : "success",
+        msg: `Matched ${res.matched_profile_name} (${res.confidence} confidence).${snNote} ${res.reason}`,
+      });
+    } catch (err) {
+      setSetupFeedback({ kind: "danger", msg: (err as Error).message });
+    } finally {
+      setDetecting(false);
     }
   }
 
@@ -806,34 +844,30 @@ export default function App() {
 
                 {readings.length >= 2 ? (
                   chartMode === "power" ? (
-                    <AreaChart
+                    <InteractiveChart
                       data={powerChartData}
                       categoryKey="time"
-                      variant="natural"
-                      condensed
-                      crosshair
-                      highlight
-                      grid
-                      showYAxis
-                      height={260}
-                      customPalette={chartPalette}
+                      type="area"
+                      height={265}
+                      series={[
+                        { key: "Solar Output (W)", label: "Solar Output", color: chartPalette[0] },
+                        { key: "Consumption (W)", label: "Consumption", color: chartPalette[1] },
+                      ]}
                       xAxisLabel="Local Time"
-                      yAxisLabel="Watts"
+                      yAxisLabel="Watts (W)"
+                      unit="W"
                     />
                   ) : (
-                    <LineChart
+                    <InteractiveChart
                       data={voltageChartData}
                       categoryKey="time"
-                      variant="linear"
-                      condensed
-                      crosshair
-                      highlight
-                      grid
-                      showYAxis
-                      height={260}
-                      customPalette={voltPalette}
+                      type="line"
+                      smooth={false}
+                      height={265}
+                      series={[{ key: "Grid Voltage (V)", label: "Grid Voltage", color: voltPalette[0] }]}
                       xAxisLabel="Local Time"
-                      yAxisLabel="Volts"
+                      yAxisLabel="Volts (V)"
+                      unit="V"
                     />
                   )
                 ) : (
@@ -1013,36 +1047,20 @@ export default function App() {
                   subtitle={activeParams.map((p) => p.label).join(" · ")}
                 />
                 {reportChartData.length > 0 ? (
-                  reportData?.chart_type === "area" ? (
-                    <AreaChart
-                      data={reportChartData}
-                      categoryKey="period"
-                      variant="natural"
-                      condensed
-                      crosshair
-                      highlight
-                      grid
-                      showYAxis
-                      height={290}
-                      customPalette={reportPalette}
-                      xAxisLabel="Time"
-                      yAxisLabel={reportData.unit}
-                    />
-                  ) : (
-                    <BarChart
-                      data={reportChartData}
-                      categoryKey="period"
-                      variant="grouped"
-                      condensed
-                      grid
-                      showYAxis
-                      height={290}
-                      barRadius={3}
-                      customPalette={reportPalette}
-                      xAxisLabel="Period"
-                      yAxisLabel={reportData?.unit ?? "kWh"}
-                    />
-                  )
+                  <InteractiveChart
+                    data={reportChartData}
+                    categoryKey="period"
+                    type={reportData?.chart_type === "area" ? "area" : "bar"}
+                    height={295}
+                    series={activeParams.map((p) => ({
+                      key: p.label,
+                      label: p.label,
+                      color: p.color,
+                    }))}
+                    xAxisLabel={reportData?.chart_type === "area" ? "Time" : "Period"}
+                    yAxisLabel={reportData?.unit ?? "kWh"}
+                    unit={reportData?.unit ?? "kWh"}
+                  />
                 ) : (
                   <div className="hv-empty">
                     No data recorded for this period. Try switching to another date or launch Demo Mode.
@@ -1359,18 +1377,15 @@ export default function App() {
                     </div>
                   </div>
                   {dailyChartData.length > 0 ? (
-                    <BarChart
+                    <InteractiveChart
                       data={dailyChartData}
                       categoryKey="date"
-                      variant="grouped"
-                      condensed
-                      grid
-                      showYAxis
-                      height={220}
-                      barRadius={3}
-                      customPalette={chartPalette}
+                      type="bar"
+                      height={230}
+                      series={[{ key: "Yield (kWh)", label: "Daily Yield", color: chartPalette[0] }]}
                       xAxisLabel="Date"
                       yAxisLabel="kWh"
+                      unit="kWh"
                     />
                   ) : (
                     <div className="hv-empty">No daily totals recorded yet.</div>
@@ -1766,6 +1781,34 @@ export default function App() {
                     </div>
 
                     <div className="hv-field hv-field-full">
+                      <Label>Local Transport Protocol</Label>
+                      <Select
+                        value={formCfg.transport || "solarman_v5"}
+                        onValueChange={(val) => {
+                          const nextTr = val as HelioConfig["transport"];
+                          const curPort = formCfg.logger_port;
+                          let nextPort = curPort;
+                          if (nextTr === "solarman_v5" && curPort === 502) nextPort = 8899;
+                          if (nextTr !== "solarman_v5" && curPort === 8899) nextPort = 502;
+                          setFormCfg({ ...formCfg, transport: nextTr, logger_port: nextPort });
+                        }}
+                        size="sm"
+                      >
+                        <SelectTrigger size="sm">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="solarman_v5">Solarman V5 (Wi-Fi Stick, TCP 8899)</SelectItem>
+                          <SelectItem value="modbus_tcp">Modbus TCP (Direct Gateway, TCP 502)</SelectItem>
+                          <SelectItem value="modbus_rtu_tcp">Modbus RTU over TCP (RS485 Bridge, e.g. Waveshare / EW11)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <span className="hv-hint">
+                        All transports strictly enforce read-only Modbus function codes 0x03 and 0x04.
+                      </span>
+                    </div>
+
+                    <div className="hv-field hv-field-full">
                       <Label>Inverter Register Profile</Label>
                       <Select
                         value={formCfg.profile_id}
@@ -1789,7 +1832,9 @@ export default function App() {
                     </div>
 
                     <div className="hv-field">
-                      <Label htmlFor="cfg-ip">Logger Local IP</Label>
+                      <Label htmlFor="cfg-ip">
+                        {formCfg.transport === "solarman_v5" ? "Logger Local IP" : "Gateway / Inverter IP"}
+                      </Label>
                       <Input
                         id="cfg-ip"
                         size="small"
@@ -1811,11 +1856,20 @@ export default function App() {
                     </div>
 
                     <div className="hv-field">
-                      <Label htmlFor="cfg-sn">10-Digit Logger Serial (SN)</Label>
+                      <Label htmlFor="cfg-sn">
+                        {formCfg.transport === "solarman_v5"
+                          ? "10-Digit Logger Serial (SN)"
+                          : "Logger Serial (Not Required)"}
+                      </Label>
                       <Input
                         id="cfg-sn"
                         size="small"
-                        placeholder="Printed on Wi-Fi stick"
+                        placeholder={
+                          formCfg.transport === "solarman_v5"
+                            ? "Printed on Wi-Fi stick"
+                            : "Not required for Modbus TCP / RTU"
+                        }
+                        disabled={formCfg.transport !== "solarman_v5"}
                         value={formCfg.logger_serial || ""}
                         onChange={(e) =>
                           setFormCfg({
@@ -1827,11 +1881,11 @@ export default function App() {
                     </div>
 
                     <div className="hv-field">
-                      <Label htmlFor="cfg-inv-sn">Inverter Serial Number (SN)</Label>
+                      <Label htmlFor="cfg-inv-sn">Inverter Serial Number (Auto-Read)</Label>
                       <Input
                         id="cfg-inv-sn"
                         size="small"
-                        placeholder="Printed on inverter label"
+                        placeholder="Auto-detected or printed on inverter"
                         value={formCfg.inverter_sn || ""}
                         onChange={(e) => setFormCfg({ ...formCfg, inverter_sn: e.target.value })}
                       />
@@ -1962,6 +2016,15 @@ export default function App() {
                       <Button type="button" variant="secondary" size="small" onClick={handleTestTcp}>
                         Test TCP Port
                       </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="small"
+                        disabled={detecting}
+                        onClick={handleDetectProfile}
+                      >
+                        {detecting ? "Detecting..." : "Auto-Detect Inverter"}
+                      </Button>
                       <Button type="submit" variant="secondary" size="small">
                         Save
                       </Button>
@@ -1982,7 +2045,7 @@ export default function App() {
                   <div className="hv-card-head-row">
                     <CardHeader
                       title="Local Network Discovery"
-                      subtitle="UDP 48899 broadcast + TCP 8899 local subnet scan"
+                      subtitle="UDP 48899 (WIFIKIT + HF-A11) broadcast + TCP 8899 subnet scan"
                     />
                     <Button
                       variant="primary"

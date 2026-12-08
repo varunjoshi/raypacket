@@ -1,5 +1,6 @@
 export interface HelioConfig {
   site_name: string;
+  transport: "solarman_v5" | "modbus_tcp" | "modbus_rtu_tcp";
   logger_ip: string;
   logger_port: number;
   logger_serial: number;
@@ -268,6 +269,7 @@ export interface DiscoveredDevice {
   ip: string;
   mac: string;
   serial: number | null;
+  model?: string;
   port: number;
   method: string;
 }

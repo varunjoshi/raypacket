@@ -16,7 +16,7 @@ from .analytics import compute_window_analytics, downsample_readings
 from .openui_lang import build_openui_telemetry_spec
 from .poller import TelemetryPoller
 from .profiles import get_profile, list_profiles
-from .protocol import SolarmanV5Client, discover_loggers
+from .protocol import TRANSPORT_LABELS, create_inverter_client, discover_loggers
 from .storage import ConfigStore, TelemetryStore
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -156,13 +156,21 @@ def create_handler(
                 op = telemetry_store.get_operation_stats(cfg, include_demo=include_demo)
                 latest_sum = (latest.get("summary") or {}) if isinstance(latest, dict) else {}
                 demo = bool(cfg.get("demo_mode", False))
+                transport = str(cfg.get("transport", "solarman_v5"))
+                logger_type_map = {
+                    "solarman_v5": "Solarman V5 Wi-Fi Data Logger",
+                    "modbus_tcp": "Modbus TCP Gateway",
+                    "modbus_rtu_tcp": "RS485 Modbus RTU-over-TCP Bridge",
+                }
+                detected_inv_sn = str(latest_sum.get("inverter_sn", "") or "").strip()
+                inv_sn = str(cfg.get("inverter_sn") or "").strip() or detected_inv_sn or ("DEMO-INV-001" if demo else "Not set")
                 self._send_json(
                     {
                         "inverter": {
                             "name": profile.name,
                             "brand": profile.brand,
                             "profile_id": profile.id,
-                            "serial_number": str(cfg.get("inverter_sn") or ("DEMO-INV-001" if demo else "Not set")),
+                            "serial_number": inv_sn,
                             "rated_kwp": float(cfg.get("rated_kwp", 0.0) or 0.0),
                             "slave_id": int(cfg.get("slave_id", 1) or 1),
                             "supports_meter": profile.supports_meter or demo,
@@ -173,15 +181,19 @@ def create_handler(
                             "running_days": op["running_days"],
                         },
                         "logger": {
-                            "type": "Solarman V5 Wi-Fi Data Logger",
+                            "type": logger_type_map.get(transport, "Solarman V5 Wi-Fi Data Logger"),
                             "serial_number": (
                                 str(cfg.get("logger_serial"))
                                 if int(cfg.get("logger_serial", 0) or 0) > 0
-                                else ("DEMO-LOG-001" if demo else "Not set")
+                                else (
+                                    "Not required"
+                                    if transport in ("modbus_tcp", "modbus_rtu_tcp")
+                                    else ("DEMO-LOG-001" if demo else "Not set")
+                                )
                             ),
                             "ip": str(cfg.get("logger_ip") or ("127.0.0.1 (Demo)" if demo else "Not configured")),
                             "port": int(cfg.get("logger_port", 8899) or 8899),
-                            "protocol": "Solarman V5 / Modbus RTU (Read-Only)",
+                            "protocol": TRANSPORT_LABELS.get(transport, "Solarman V5 (Modbus RTU)"),
                             "status": poller_st["state"],
                             "running": poller_st["running"],
                             "latency_ms": poller_st["last_latency_ms"],
@@ -337,17 +349,33 @@ def create_handler(
 
             if path == "/api/test-connection":
                 host = str(body.get("logger_ip", "")).strip()
-                port = int(body.get("logger_port", 8899))
-                timeout = float(body.get("timeout_seconds", 3.0))
+                transport = str(body.get("transport", "solarman_v5")).strip().lower()
+                default_port = 502 if transport in ("modbus_tcp", "modbus_rtu_tcp") else 8899
+                port = int(body.get("logger_port", default_port) or default_port)
+                timeout = float(body.get("timeout_seconds", 3.0) or 3.0)
                 if not host:
                     self._send_json(
-                        {"ok": False, "error": "Enter a logger IP address first."},
+                        {"ok": False, "error": "Enter a device IP address first."},
                         status=HTTPStatus.BAD_REQUEST,
                     )
                     return
-                client = SolarmanV5Client(host=host, serial_number=1, port=port, timeout=timeout)
+                client = create_inverter_client(
+                    {
+                        "transport": transport,
+                        "logger_ip": host,
+                        "logger_port": port,
+                        "logger_serial": 1,
+                        "timeout_seconds": timeout,
+                    }
+                )
                 result = client.test_connection()
                 self._send_json({"ok": True, **result})
+                return
+
+            if path == "/api/detect-profile":
+                result = poller.detect_profile(body)
+                status = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
+                self._send_json(result, status=status)
                 return
 
             if path == "/api/discover":

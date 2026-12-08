@@ -1,0 +1,58 @@
+{
+  "id": "sofar_ktlx",
+  "order": 10,
+  "name": "Sofar KTL-X / G3 String Inverter",
+  "brand": "Sofar Solar",
+  "description": "Grid-tied string inverters (3.3KTL-X through 12KTL-X, including 8.8KTL-X).",
+  "default_function_code": 3,
+  "supports_meter": false,
+  "blocks": [
+    { "start": 0, "count": 28, "function_code": 3, "optional": false },
+    { "start": 8194, "count": 7, "function_code": 3, "optional": true }
+  ],
+  "registers": [
+    {
+      "key": "operating_state",
+      "label": "Inverter State",
+      "address": 0,
+      "group": "status",
+      "role": "state",
+      "enum_map": {
+        "0": "Waiting",
+        "1": "Checking",
+        "2": "Normal",
+        "3": "Fault",
+        "4": "Permanent Fault"
+      }
+    },
+    {
+      "key": "fault_flags",
+      "label": "Fault Flags",
+      "address": 1,
+      "data_type": "bitmask",
+      "group": "status",
+      "bitmask_map": {
+        "0": "Grid Over-Voltage",
+        "1": "Grid Under-Voltage",
+        "2": "Grid Over-Frequency",
+        "3": "Grid Under-Frequency",
+        "4": "PV Over-Voltage",
+        "8": "Over-Temperature"
+      }
+    },
+    { "key": "pv1_voltage", "label": "PV1 Voltage", "address": 6, "unit": "V", "scale": 0.1, "group": "pv", "role": "pv1_v" },
+    { "key": "pv1_current", "label": "PV1 Current", "address": 7, "unit": "A", "scale": 0.01, "group": "pv", "role": "pv1_a" },
+    { "key": "pv2_voltage", "label": "PV2 Voltage", "address": 8, "unit": "V", "scale": 0.1, "group": "pv", "role": "pv2_v" },
+    { "key": "pv2_current", "label": "PV2 Current", "address": 9, "unit": "A", "scale": 0.01, "group": "pv", "role": "pv2_a" },
+    { "key": "pv1_power", "label": "PV1 Power", "address": 10, "unit": "W", "scale": 10.0, "group": "pv", "role": "pv1_w" },
+    { "key": "pv2_power", "label": "PV2 Power", "address": 11, "unit": "W", "scale": 10.0, "group": "pv", "role": "pv2_w" },
+    { "key": "ac_output_power", "label": "AC Output Power", "address": 12, "unit": "W", "scale": 10.0, "group": "generation", "role": "power_w" },
+    { "key": "grid_frequency", "label": "Grid Frequency", "address": 14, "unit": "Hz", "scale": 0.01, "group": "grid", "role": "grid_hz" },
+    { "key": "grid_voltage", "label": "Grid Voltage", "address": 15, "unit": "V", "scale": 0.1, "group": "grid", "role": "grid_v" },
+    { "key": "grid_current", "label": "Grid Current", "address": 16, "unit": "A", "scale": 0.01, "group": "grid", "role": "grid_a" },
+    { "key": "total_generation", "label": "Total Energy", "address": 21, "unit": "kWh", "scale": 1.0, "size": 2, "group": "generation", "role": "total_kwh" },
+    { "key": "daily_generation", "label": "Daily Energy", "address": 25, "unit": "kWh", "scale": 0.01, "group": "generation", "role": "daily_kwh" },
+    { "key": "inverter_temp", "label": "Inverter Temp", "address": 27, "unit": "°C", "scale": 1.0, "signed": true, "group": "status", "role": "temp_c" },
+    { "key": "inverter_sn", "label": "Inverter Serial", "address": 8194, "size": 7, "data_type": "ascii", "group": "status", "role": "inverter_sn" }
+  ]
+}

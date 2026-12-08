@@ -15,8 +15,12 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 
+from .protocol import SUPPORTED_TRANSPORTS
+
+
 DEFAULT_CONFIG: dict[str, object] = {
     "site_name": "RayPacket",
+    "transport": "solarman_v5",
     "logger_ip": "",
     "logger_port": 8899,
     "logger_serial": 0,
@@ -68,6 +72,11 @@ class ConfigStore:
             cfg = dict(self._config)
             if "site_name" in updates:
                 cfg["site_name"] = str(updates["site_name"]).strip()[:60] or "RayPacket"
+            if "transport" in updates:
+                tr = str(updates["transport"]).strip().lower()
+                if tr not in SUPPORTED_TRANSPORTS:
+                    raise ValueError(f"transport must be one of {', '.join(SUPPORTED_TRANSPORTS)}.")
+                cfg["transport"] = tr
             if "logger_ip" in updates:
                 cfg["logger_ip"] = str(updates["logger_ip"]).strip()
             if "logger_port" in updates:

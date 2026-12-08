@@ -13,13 +13,33 @@ from pathlib import Path
 
 from raypacket.analytics import compute_distribution, compute_solar_position, compute_window_analytics
 from raypacket.poller import TelemetryPoller
-from raypacket.profiles import decode_profile_registers, generate_demo_registers, get_profile
+from raypacket.profiles import (
+    PROFILES,
+    RegisterDef,
+    coalesce_read_blocks,
+    decode_ascii_registers,
+    decode_bitmask,
+    decode_profile_registers,
+    detect_profile_from_client,
+    encode_ascii_registers,
+    generate_demo_registers,
+    get_profile,
+)
 from raypacket.protocol import (
+    ModbusRtuOverTcpClient,
+    ModbusTcpClient,
     ProtocolError,
+    ReadBlockResult,
+    SolarmanV5Client,
     build_modbus_read_request,
+    build_modbus_tcp_request,
+    build_simulated_modbus_tcp_reply,
     build_simulated_v5_reply,
     build_solarman_v5_frame,
+    create_inverter_client,
     modbus_crc16,
+    parse_udp_discovery_reply,
+    unwrap_modbus_tcp_reply,
     unwrap_solarman_v5_reply,
 )
 from raypacket.server import create_server
@@ -54,6 +74,47 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ProtocolError):
             unwrap_solarman_v5_reply(bytes(bad_checksum))
 
+    def test_modbus_tcp_and_rtu_transports_read_only(self) -> None:
+        tcp_req = build_modbus_tcp_request(transaction_id=7, slave_id=1, function_code=0x03, start_register=10, count=2)
+        self.assertEqual(len(tcp_req), 12)
+        with self.assertRaises(ValueError):
+            build_modbus_tcp_request(7, 1, 0x06, 10, 1)
+        with self.assertRaises(ValueError):
+            build_modbus_tcp_request(7, 1, 0x10, 10, 1)
+
+        tcp_rep = build_simulated_modbus_tcp_reply([5000, 2315], transaction_id=7, slave_id=1, function_code=0x03)
+        _, reg_bytes = unwrap_modbus_tcp_reply(tcp_rep, expected_tx_id=7)
+        self.assertEqual(reg_bytes.hex(" "), "13 88 09 0b")
+
+        with self.assertRaises(ProtocolError):
+            unwrap_modbus_tcp_reply(tcp_rep, expected_tx_id=99)
+
+        self.assertIsInstance(
+            create_inverter_client({"transport": "solarman_v5", "logger_ip": "127.0.0.1", "logger_serial": 123}),
+            SolarmanV5Client,
+        )
+        self.assertIsInstance(
+            create_inverter_client({"transport": "modbus_tcp", "logger_ip": "127.0.0.1", "logger_port": 502}),
+            ModbusTcpClient,
+        )
+        self.assertIsInstance(
+            create_inverter_client({"transport": "modbus_rtu_tcp", "logger_ip": "127.0.0.1", "logger_port": 502}),
+            ModbusRtuOverTcpClient,
+        )
+
+    def test_multi_probe_udp_discovery_parser(self) -> None:
+        r1 = parse_udp_discovery_reply("192.168.1.50,AABBCCDDEEFF,2900012345", "192.168.1.50", "udp-48899 (WIFIKIT)")
+        self.assertIsNotNone(r1)
+        self.assertEqual(r1["serial"], 2900012345)  # type: ignore[index]
+        self.assertEqual(r1["method"], "udp-48899 (WIFIKIT)")  # type: ignore[index]
+
+        r2 = parse_udp_discovery_reply("192.168.1.51,112233445566,HF-LPB100", "192.168.1.51", "udp-48899 (HF-A11)")
+        self.assertIsNotNone(r2)
+        self.assertIsNone(r2["serial"])  # type: ignore[index]
+        self.assertEqual(r2["model"], "HF-LPB100")  # type: ignore[index]
+
+        self.assertIsNone(parse_udp_discovery_reply("HF-A11ASSISTHREAD", "192.168.1.1", "udp-48899 (HF-A11)"))
+
 
 class AnalyticsTests(unittest.TestCase):
     def test_distribution_percentiles_and_std(self) -> None:
@@ -76,12 +137,49 @@ class AnalyticsTests(unittest.TestCase):
 
 class ArchiveAndApiTests(unittest.TestCase):
     def test_all_profiles_decode_efficiency_and_dc_power(self) -> None:
-        for pid in ("sofar_ktlx", "deye_sunsynk", "growatt_min_spf", "generic_solarman"):
+        self.assertGreaterEqual(len(PROFILES), 8)
+        for pid in PROFILES:
             profile = get_profile(pid)
             raw = generate_demo_registers(pid, solar_factor=0.75)
             decoded = decode_profile_registers(profile, raw)
             self.assertIn("summary", decoded)
             self.assertGreater(len(decoded["metrics"]), 0)
+
+    def test_ascii_bitmask_coalescing_and_auto_detection(self) -> None:
+        words = encode_ascii_registers("DY2208DEMO", 5)
+        reg_map = {3 + i: w for i, w in enumerate(words)}
+        self.assertEqual(decode_ascii_registers(reg_map, 3, 5), "DY2208DEMO")
+
+        self.assertEqual(decode_bitmask(0, {0: "Over-Voltage"}), "None")
+        self.assertEqual(decode_bitmask(0b101, {0: "Over-Voltage", 2: "Over-Freq"}), "Over-Voltage, Over-Freq")
+
+        regs = [
+            RegisterDef(key="a", label="A", address=10),
+            RegisterDef(key="b", label="B", address=15),
+            RegisterDef(key="c", label="C", address=200, size=2),
+        ]
+        blocks = coalesce_read_blocks(regs, default_function_code=0x03, max_gap=16, max_span=60)
+        self.assertEqual(len(blocks), 2)
+        self.assertEqual((blocks[0].start, blocks[0].count), (10, 6))
+        self.assertEqual((blocks[1].start, blocks[1].count), (200, 2))
+
+        # Mock client returning Deye 3-phase registers + ASCII SN
+        demo_3p = generate_demo_registers("deye_sunsynk_3p", solar_factor=0.7)
+
+        class _FakeClient:
+            def read_registers(self, start_register: int, count: int, function_code: int = 0x03) -> ReadBlockResult:
+                if function_code != 0x03:
+                    raise ProtocolError("Not FC04")
+                sub = {a: demo_3p[a] for a in range(start_register, start_register + count) if a in demo_3p}
+                if not sub:
+                    raise ProtocolError("No regs")
+                return ReadBlockResult(start_register, sub, "", "", 1.0)
+
+        det = detect_profile_from_client(_FakeClient())
+        self.assertTrue(det["ok"])
+        self.assertEqual(det["matched_profile_id"], "deye_sunsynk_3p")
+        self.assertEqual(det["inverter_sn"], "DY3P24DEMO")
+        self.assertEqual(det["confidence"], "high")
 
     def test_lifetime_archive_export_import_dedupe_and_backup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,12 +282,28 @@ class ArchiveAndApiTests(unittest.TestCase):
                     self.assertGreater(rep["operation"]["co2_reduction_kg"], 0)
                     self.assertGreater(rep["operation"]["trees_planted"], 0)
 
-                # Test Devices API
+                # Test Devices API & Detect Profile API
                 devs = json.loads(opener.open(f"{base}/api/devices").read())
                 self.assertIn("inverter", devs)
                 self.assertIn("logger", devs)
                 self.assertIn("serial_number", devs["inverter"])
                 self.assertIn("serial_number", devs["logger"])
+
+                req_det = urllib.request.Request(
+                    f"{base}/api/detect-profile", data=b"{}", headers={"Content-Type": "application/json"}
+                )
+                det_res = json.loads(opener.open(req_det).read())
+                self.assertTrue(det_res["ok"])
+                self.assertIn("matched_profile_id", det_res)
+
+                req_tr = urllib.request.Request(
+                    f"{base}/api/config",
+                    data=json.dumps({"transport": "modbus_tcp", "logger_port": 502}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                tr_res = json.loads(opener.open(req_tr).read())
+                self.assertTrue(tr_res["ok"])
+                self.assertEqual(tr_res["config"]["transport"], "modbus_tcp")
 
                 openui_res = json.loads(opener.open(f"{base}/api/openui/spec?range=24h").read())
                 self.assertEqual(openui_res["topic"], "overview")

@@ -450,6 +450,170 @@ code {
 .hv-kv-val { font-size: 1.08rem; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 0.14rem; }
 .hv-wire-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; font-weight: 600; margin-bottom: 0.35rem; }
 
+/* Zero-Lag Interactive Telemetry Charts */
+.hv-chart-root {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  user-select: none;
+}
+
+.hv-chart-y-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--hv-muted);
+  letter-spacing: 0.02em;
+}
+
+.hv-chart-stage {
+  position: relative;
+  width: 100%;
+}
+
+.hv-chart-svg {
+  display: block;
+  width: 100%;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.hv-chart-grid-line {
+  stroke: var(--hv-border);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.hv-chart-axis-line {
+  stroke: var(--hv-border-strong);
+  stroke-width: 1;
+}
+
+.hv-chart-tick {
+  font-size: 11px;
+  font-family: var(--hv-font-mono);
+  fill: var(--hv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.hv-chart-x-title {
+  font-size: 11px;
+  font-weight: 600;
+  fill: var(--hv-muted);
+}
+
+.hv-chart-crosshair {
+  stroke: var(--hv-border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.hv-chart-hover-band {
+  fill: var(--hv-surface-alt);
+  opacity: 0.75;
+}
+
+.hv-chart-dot-halo {
+  fill: var(--hv-surface);
+  stroke: var(--hv-border-strong);
+  stroke-width: 1;
+}
+
+.hv-chart-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 20;
+  pointer-events: none;
+  min-width: 168px;
+  max-width: 220px;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--hv-radius);
+  border: 1px solid var(--hv-border-strong);
+  background: var(--hv-surface);
+  color: var(--hv-ink);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  will-change: transform;
+}
+
+.hv-chart-tooltip-head {
+  font-family: var(--hv-font-mono);
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: var(--hv-muted);
+  padding-bottom: 0.32rem;
+  margin-bottom: 0.35rem;
+  border-bottom: 1px solid var(--hv-border);
+}
+
+.hv-chart-tooltip-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.hv-chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.76rem;
+}
+
+.hv-chart-tooltip-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--hv-muted);
+  white-space: nowrap;
+}
+
+.hv-chart-tooltip-val {
+  font-family: var(--hv-font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hv-chart-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.hv-chart-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.hv-chart-legend-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.22rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--hv-radius);
+  background: transparent;
+  color: var(--hv-ink);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hv-chart-legend-btn:hover {
+  background: var(--hv-surface-alt);
+  border-color: var(--hv-border);
+}
+
+.hv-chart-legend-btn.hidden-series {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
 @media (max-width: 960px) {
   .hv-shell { grid-template-columns: 1fr; }
   .hv-rail { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--hv-border); }

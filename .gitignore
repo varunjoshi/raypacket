@@ -9,6 +9,8 @@ data/
 .impeccable/
 .playwright-mcp/
 .tmp_verify_data/
+.specify/
+.agents/
 *.db
 *.db-journal
 *.db-wal

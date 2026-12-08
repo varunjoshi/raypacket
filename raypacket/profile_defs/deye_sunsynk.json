@@ -1,0 +1,32 @@
+{
+  "id": "deye_sunsynk",
+  "order": 20,
+  "name": "Deye / Sunsynk 1-Phase Hybrid",
+  "brand": "Deye / Sunsynk",
+  "description": "Single-phase hybrid inverters (SUN-3.6K to 8K-SG01/03/04LP1) with PV, battery, grid import/export, home load, and Inverter SN.",
+  "default_function_code": 3,
+  "supports_meter": true,
+  "blocks": [
+    { "start": 0, "count": 10, "function_code": 3, "optional": true },
+    { "start": 76, "count": 36, "function_code": 3, "optional": false },
+    { "start": 150, "count": 46, "function_code": 3, "optional": false }
+  ],
+  "registers": [
+    { "key": "inverter_sn", "label": "Inverter Serial", "address": 3, "size": 5, "data_type": "ascii", "group": "status", "role": "inverter_sn" },
+    { "key": "daily_purchase", "label": "Daily Grid Purchase", "address": 76, "unit": "kWh", "scale": 0.1, "group": "grid", "role": "daily_purchase_kwh" },
+    { "key": "daily_feed_in", "label": "Daily Grid Feed-in", "address": 77, "unit": "kWh", "scale": 0.1, "group": "grid", "role": "daily_feed_in_kwh" },
+    { "key": "daily_consumption", "label": "Daily Consumption", "address": 84, "unit": "kWh", "scale": 0.1, "group": "grid", "role": "daily_consumption_kwh" },
+    { "key": "inverter_temp", "label": "Inverter Temp", "address": 90, "unit": "°C", "scale": 0.1, "offset": -100.0, "signed": true, "group": "status", "role": "temp_c" },
+    { "key": "total_generation", "label": "Total PV Energy", "address": 96, "unit": "kWh", "scale": 0.1, "size": 2, "low_word_first": true, "group": "generation", "role": "total_kwh" },
+    { "key": "daily_generation", "label": "Daily PV Energy", "address": 108, "unit": "kWh", "scale": 0.1, "group": "generation", "role": "daily_kwh" },
+    { "key": "grid_voltage", "label": "Grid Voltage", "address": 150, "unit": "V", "scale": 0.1, "group": "grid", "role": "grid_v" },
+    { "key": "grid_power", "label": "Grid Power (+Buy / -Sell)", "address": 169, "unit": "W", "scale": 1.0, "signed": true, "group": "grid", "role": "grid_power_w" },
+    { "key": "load_power", "label": "Total Load Power", "address": 178, "unit": "W", "scale": 1.0, "signed": true, "group": "grid", "role": "load_w" },
+    { "key": "battery_soc", "label": "Battery SOC", "address": 182, "unit": "%", "scale": 1.0, "group": "battery" },
+    { "key": "battery_voltage", "label": "Battery Voltage", "address": 183, "unit": "V", "scale": 0.01, "group": "battery" },
+    { "key": "pv1_power", "label": "PV1 Power", "address": 186, "unit": "W", "scale": 1.0, "group": "pv", "role": "pv1_w" },
+    { "key": "pv2_power", "label": "PV2 Power", "address": 187, "unit": "W", "scale": 1.0, "group": "pv", "role": "pv2_w" },
+    { "key": "battery_power", "label": "Battery Power", "address": 190, "unit": "W", "scale": 1.0, "signed": true, "group": "battery" },
+    { "key": "grid_frequency", "label": "Grid Frequency", "address": 192, "unit": "Hz", "scale": 0.01, "group": "grid", "role": "grid_hz" }
+  ]
+}

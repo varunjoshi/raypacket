@@ -1,4 +1,4 @@
-"""Read-only Solarman V5 + Modbus RTU protocol and local network discovery."""
+"""Read-only Solarman V5, Modbus TCP, and Modbus RTU-over-TCP protocols plus LAN discovery."""
 
 from __future__ import annotations
 
@@ -11,6 +11,19 @@ from dataclasses import dataclass
 
 
 ALLOWED_FUNCTION_CODES = (0x03, 0x04)  # Strictly read-only: Holding & Input Registers
+
+SUPPORTED_TRANSPORTS = ("solarman_v5", "modbus_tcp", "modbus_rtu_tcp")
+
+TRANSPORT_LABELS = {
+    "solarman_v5": "Solarman V5 (Modbus RTU)",
+    "modbus_tcp": "Modbus TCP (Read-Only)",
+    "modbus_rtu_tcp": "Modbus RTU over TCP (Read-Only)",
+}
+
+UDP_DISCOVERY_PROBES: tuple[tuple[bytes, str], ...] = (
+    (b"WIFIKIT-214028-READ", "udp-48899 (WIFIKIT)"),
+    (b"HF-A11ASSISTHREAD", "udp-48899 (HF-A11)"),
+)
 
 MODBUS_EXCEPTIONS = {
     0x01: "Illegal Function",
@@ -25,7 +38,7 @@ MODBUS_EXCEPTIONS = {
 
 
 class ProtocolError(Exception):
-    """Raised when a Solarman V5 or Modbus RTU frame is invalid or rejected."""
+    """Raised when a Solarman V5 or Modbus frame is invalid or rejected."""
 
 
 def modbus_crc16(data: bytes) -> int:
@@ -41,13 +54,7 @@ def modbus_crc16(data: bytes) -> int:
     return crc
 
 
-def build_modbus_read_request(
-    slave_id: int,
-    function_code: int,
-    start_register: int,
-    count: int,
-) -> bytes:
-    """Build a strictly read-only Modbus RTU register request frame (8 bytes)."""
+def _validate_read_args(slave_id: int, function_code: int, start_register: int, count: int) -> None:
     if function_code not in ALLOWED_FUNCTION_CODES:
         raise ValueError(f"Only read-only Modbus function codes {ALLOWED_FUNCTION_CODES} are permitted.")
     if not (1 <= slave_id <= 247):
@@ -57,9 +64,100 @@ def build_modbus_read_request(
     if not (1 <= count <= 125):
         raise ValueError("count must be between 1 and 125 registers per request.")
 
+
+def build_modbus_read_request(
+    slave_id: int,
+    function_code: int,
+    start_register: int,
+    count: int,
+) -> bytes:
+    """Build a strictly read-only Modbus RTU register request frame (8 bytes)."""
+    _validate_read_args(slave_id, function_code, start_register, count)
     payload = struct.pack(">BBHH", slave_id, function_code, start_register, count)
     crc = modbus_crc16(payload)
     return payload + struct.pack("<H", crc)
+
+
+def build_modbus_tcp_request(
+    transaction_id: int,
+    slave_id: int,
+    function_code: int,
+    start_register: int,
+    count: int,
+) -> bytes:
+    """Build a strictly read-only Modbus TCP MBAP request frame (12 bytes)."""
+    _validate_read_args(slave_id, function_code, start_register, count)
+    pdu = struct.pack(">BHH", function_code, start_register, count)
+    mbap = struct.pack(">HHHB", transaction_id & 0xFFFF, 0x0000, len(pdu) + 1, slave_id)
+    return mbap + pdu
+
+
+def unwrap_modbus_rtu_reply(modbus_reply: bytes) -> tuple[bytes, bytes]:
+    """Validate a raw Modbus RTU reply frame and return (modbus_reply, raw_register_bytes)."""
+    if len(modbus_reply) < 5:
+        raise ProtocolError(f"Modbus RTU reply too short ({len(modbus_reply)} bytes).")
+
+    data_without_crc = modbus_reply[:-2]
+    received_crc = struct.unpack("<H", modbus_reply[-2:])[0]
+    computed_crc = modbus_crc16(data_without_crc)
+    if computed_crc != received_crc:
+        raise ProtocolError(
+            f"Modbus CRC mismatch (got 0x{received_crc:04x}, expected 0x{computed_crc:04x})."
+        )
+
+    func_code = modbus_reply[1]
+    if func_code & 0x80:
+        exc_code = modbus_reply[2]
+        exc_name = MODBUS_EXCEPTIONS.get(exc_code, "Unknown Exception")
+        raise ProtocolError(f"Inverter returned Modbus exception 0x{exc_code:02x}: {exc_name}.")
+
+    if func_code not in ALLOWED_FUNCTION_CODES:
+        raise ProtocolError(f"Unexpected Modbus function code 0x{func_code:02x} in reply.")
+
+    byte_count = modbus_reply[2]
+    register_bytes = modbus_reply[3 : 3 + byte_count]
+    if len(register_bytes) != byte_count:
+        raise ProtocolError(
+            f"Modbus byte count mismatch (declared {byte_count}, received {len(register_bytes)})."
+        )
+
+    return modbus_reply, register_bytes
+
+
+def unwrap_modbus_tcp_reply(reply: bytes, expected_tx_id: int | None = None) -> tuple[bytes, bytes]:
+    """Validate a Modbus TCP MBAP reply and return (pdu, raw_register_bytes)."""
+    if len(reply) < 9:
+        raise ProtocolError(f"Modbus TCP reply too short ({len(reply)} bytes).")
+
+    tx_id, proto_id, length, _unit_id = struct.unpack(">HHHB", reply[:7])
+    if proto_id != 0x0000:
+        raise ProtocolError(f"Invalid Modbus TCP protocol ID 0x{proto_id:04x}.")
+    if expected_tx_id is not None and tx_id != (expected_tx_id & 0xFFFF):
+        raise ProtocolError(f"Modbus TCP transaction ID mismatch (got {tx_id}, expected {expected_tx_id & 0xFFFF}).")
+    if len(reply) < 6 + length:
+        raise ProtocolError(f"Truncated Modbus TCP reply (expected {6 + length} bytes, got {len(reply)}).")
+
+    pdu = reply[7 : 6 + length]
+    if len(pdu) < 2:
+        raise ProtocolError("Modbus TCP PDU too short.")
+
+    func_code = pdu[0]
+    if func_code & 0x80:
+        exc_code = pdu[1]
+        exc_name = MODBUS_EXCEPTIONS.get(exc_code, "Unknown Exception")
+        raise ProtocolError(f"Inverter returned Modbus exception 0x{exc_code:02x}: {exc_name}.")
+
+    if func_code not in ALLOWED_FUNCTION_CODES:
+        raise ProtocolError(f"Unexpected Modbus function code 0x{func_code:02x} in TCP reply.")
+
+    byte_count = pdu[1]
+    register_bytes = pdu[2 : 2 + byte_count]
+    if len(register_bytes) != byte_count:
+        raise ProtocolError(
+            f"Modbus TCP byte count mismatch (declared {byte_count}, received {len(register_bytes)})."
+        )
+
+    return pdu, register_bytes
 
 
 def build_solarman_v5_frame(
@@ -99,31 +197,7 @@ def unwrap_solarman_v5_reply(v5_reply: bytes) -> tuple[bytes, bytes]:
         raise ProtocolError("Solarman V5 reply does not contain an embedded Modbus response.")
 
     modbus_reply = v5_reply[25:-2]
-    if len(modbus_reply) < 5:
-        raise ProtocolError(f"Embedded Modbus reply too short ({len(modbus_reply)} bytes).")
-
-    data_without_crc = modbus_reply[:-2]
-    received_crc = struct.unpack("<H", modbus_reply[-2:])[0]
-    computed_crc = modbus_crc16(data_without_crc)
-    if computed_crc != received_crc:
-        raise ProtocolError(
-            f"Modbus CRC mismatch (got 0x{received_crc:04x}, expected 0x{computed_crc:04x})."
-        )
-
-    func_code = modbus_reply[1]
-    if func_code & 0x80:
-        exc_code = modbus_reply[2]
-        exc_name = MODBUS_EXCEPTIONS.get(exc_code, "Unknown Exception")
-        raise ProtocolError(f"Inverter returned Modbus exception 0x{exc_code:02x}: {exc_name}.")
-
-    byte_count = modbus_reply[2]
-    register_bytes = modbus_reply[3 : 3 + byte_count]
-    if len(register_bytes) != byte_count:
-        raise ProtocolError(
-            f"Modbus byte count mismatch (declared {byte_count}, received {len(register_bytes)})."
-        )
-
-    return modbus_reply, register_bytes
+    return unwrap_modbus_rtu_reply(modbus_reply)
 
 
 def build_simulated_v5_reply(
@@ -144,6 +218,19 @@ def build_simulated_v5_reply(
     return b"\xa5" + body + bytes([sum(body) & 0xFF, 0x15])
 
 
+def build_simulated_modbus_tcp_reply(
+    register_values: list[int],
+    transaction_id: int = 1,
+    slave_id: int = 1,
+    function_code: int = 0x03,
+) -> bytes:
+    """Build a valid Modbus TCP response frame for unit tests."""
+    raw_registers = b"".join(struct.pack(">H", val & 0xFFFF) for val in register_values)
+    pdu = struct.pack(">BB", function_code, len(raw_registers)) + raw_registers
+    mbap = struct.pack(">HHHB", transaction_id & 0xFFFF, 0x0000, len(pdu) + 1, slave_id)
+    return mbap + pdu
+
+
 @dataclass
 class ReadBlockResult:
     start_register: int
@@ -153,8 +240,57 @@ class ReadBlockResult:
     latency_ms: float
 
 
+def _unpack_register_words(start_register: int, reg_bytes: bytes) -> dict[int, int]:
+    words: dict[int, int] = {}
+    num_words = len(reg_bytes) // 2
+    for idx in range(num_words):
+        val = struct.unpack(">H", reg_bytes[idx * 2 : idx * 2 + 2])[0]
+        words[start_register + idx] = val
+    return words
+
+
+def _tcp_exchange(host: str, port: int, timeout: float, payload: bytes) -> tuple[bytes, float]:
+    t0 = time.perf_counter()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect((host, port))
+        sock.sendall(payload)
+        raw_reply = sock.recv(2048)
+    finally:
+        sock.close()
+    latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+    if not raw_reply:
+        raise ProtocolError("Device closed the TCP connection without sending a reply.")
+    return raw_reply, latency_ms
+
+
+def _tcp_reachability(host: str, port: int, timeout: float) -> dict[str, object]:
+    t0 = time.perf_counter()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect((host, port))
+        latency = round((time.perf_counter() - t0) * 1000, 1)
+        return {"reachable": True, "latency_ms": latency, "error": None}
+    except socket.timeout:
+        return {"reachable": False, "latency_ms": None, "error": "Connection timed out."}
+    except ConnectionRefusedError:
+        return {
+            "reachable": False,
+            "latency_ms": None,
+            "error": f"Connection refused on port {port}.",
+        }
+    except OSError as err:
+        return {"reachable": False, "latency_ms": None, "error": str(err)}
+    finally:
+        sock.close()
+
+
 class SolarmanV5Client:
     """Synchronous TCP client for read-only Solarman V5 inverter communication."""
+
+    transport = "solarman_v5"
 
     def __init__(
         self,
@@ -177,26 +313,7 @@ class SolarmanV5Client:
         return seq
 
     def test_connection(self) -> dict[str, object]:
-        """Check TCP reachability to the logger port."""
-        t0 = time.perf_counter()
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        try:
-            sock.connect((self.host, self.port))
-            latency = round((time.perf_counter() - t0) * 1000, 1)
-            return {"reachable": True, "latency_ms": latency, "error": None}
-        except socket.timeout:
-            return {"reachable": False, "latency_ms": None, "error": "Connection timed out."}
-        except ConnectionRefusedError:
-            return {
-                "reachable": False,
-                "latency_ms": None,
-                "error": f"Connection refused on port {self.port}.",
-            }
-        except OSError as err:
-            return {"reachable": False, "latency_ms": None, "error": str(err)}
-        finally:
-            sock.close()
+        return _tcp_reachability(self.host, self.port, self.timeout)
 
     def read_registers(
         self,
@@ -204,7 +321,7 @@ class SolarmanV5Client:
         count: int,
         function_code: int = 0x03,
     ) -> ReadBlockResult:
-        """Read a contiguous block of 16-bit registers from the inverter."""
+        """Read a contiguous block of 16-bit registers wrapped in Solarman V5."""
         modbus_req = build_modbus_read_request(
             slave_id=self.slave_id,
             function_code=function_code,
@@ -216,35 +333,130 @@ class SolarmanV5Client:
             modbus_frame=modbus_req,
             sequence=self._next_sequence(),
         )
-
-        t0 = time.perf_counter()
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        try:
-            sock.connect((self.host, self.port))
-            sock.sendall(v5_req)
-            raw_reply = sock.recv(2048)
-        finally:
-            sock.close()
-
-        latency_ms = round((time.perf_counter() - t0) * 1000, 1)
-        if not raw_reply:
-            raise ProtocolError("Logger closed the connection without sending a reply.")
-
+        raw_reply, latency_ms = _tcp_exchange(self.host, self.port, self.timeout, v5_req)
         _, reg_bytes = unwrap_solarman_v5_reply(raw_reply)
-        words: dict[int, int] = {}
-        num_words = len(reg_bytes) // 2
-        for idx in range(num_words):
-            val = struct.unpack(">H", reg_bytes[idx * 2 : idx * 2 + 2])[0]
-            words[start_register + idx] = val
-
         return ReadBlockResult(
             start_register=start_register,
-            registers=words,
+            registers=_unpack_register_words(start_register, reg_bytes),
             request_hex=v5_req.hex(" "),
             response_hex=raw_reply.hex(" "),
             latency_ms=latency_ms,
         )
+
+
+class ModbusTcpClient:
+    """Synchronous read-only Modbus TCP client (standard MBAP framing, typically port 502)."""
+
+    transport = "modbus_tcp"
+
+    def __init__(
+        self,
+        host: str,
+        port: int = 502,
+        slave_id: int = 1,
+        timeout: float = 5.0,
+    ) -> None:
+        self.host = host.strip()
+        self.port = int(port)
+        self.slave_id = int(slave_id)
+        self.timeout = float(timeout)
+        self._tx_id = 1
+
+    def _next_tx_id(self) -> int:
+        tx = self._tx_id
+        self._tx_id = (self._tx_id % 0xFFFF) + 1
+        return tx
+
+    def test_connection(self) -> dict[str, object]:
+        return _tcp_reachability(self.host, self.port, self.timeout)
+
+    def read_registers(
+        self,
+        start_register: int,
+        count: int,
+        function_code: int = 0x03,
+    ) -> ReadBlockResult:
+        """Read a contiguous block of 16-bit registers using standard Modbus TCP."""
+        tx_id = self._next_tx_id()
+        req = build_modbus_tcp_request(
+            transaction_id=tx_id,
+            slave_id=self.slave_id,
+            function_code=function_code,
+            start_register=start_register,
+            count=count,
+        )
+        raw_reply, latency_ms = _tcp_exchange(self.host, self.port, self.timeout, req)
+        _, reg_bytes = unwrap_modbus_tcp_reply(raw_reply, expected_tx_id=tx_id)
+        return ReadBlockResult(
+            start_register=start_register,
+            registers=_unpack_register_words(start_register, reg_bytes),
+            request_hex=req.hex(" "),
+            response_hex=raw_reply.hex(" "),
+            latency_ms=latency_ms,
+        )
+
+
+class ModbusRtuOverTcpClient:
+    """Synchronous read-only Modbus RTU-over-TCP client for RS485 bridges (Waveshare, Elfin EW11)."""
+
+    transport = "modbus_rtu_tcp"
+
+    def __init__(
+        self,
+        host: str,
+        port: int = 502,
+        slave_id: int = 1,
+        timeout: float = 5.0,
+    ) -> None:
+        self.host = host.strip()
+        self.port = int(port)
+        self.slave_id = int(slave_id)
+        self.timeout = float(timeout)
+
+    def test_connection(self) -> dict[str, object]:
+        return _tcp_reachability(self.host, self.port, self.timeout)
+
+    def read_registers(
+        self,
+        start_register: int,
+        count: int,
+        function_code: int = 0x03,
+    ) -> ReadBlockResult:
+        """Read a contiguous block of 16-bit registers over raw Modbus RTU-over-TCP."""
+        req = build_modbus_read_request(
+            slave_id=self.slave_id,
+            function_code=function_code,
+            start_register=start_register,
+            count=count,
+        )
+        raw_reply, latency_ms = _tcp_exchange(self.host, self.port, self.timeout, req)
+        _, reg_bytes = unwrap_modbus_rtu_reply(raw_reply)
+        return ReadBlockResult(
+            start_register=start_register,
+            registers=_unpack_register_words(start_register, reg_bytes),
+            request_hex=req.hex(" "),
+            response_hex=raw_reply.hex(" "),
+            latency_ms=latency_ms,
+        )
+
+
+def create_inverter_client(cfg: dict[str, object]) -> SolarmanV5Client | ModbusTcpClient | ModbusRtuOverTcpClient:
+    """Instantiate the configured strictly read-only local transport client."""
+    transport = str(cfg.get("transport", "solarman_v5")).strip().lower()
+    host = str(cfg.get("logger_ip", "")).strip()
+    slave_id = int(cfg.get("slave_id", 1))
+    timeout = float(cfg.get("timeout_seconds", 5.0))
+
+    if transport == "modbus_tcp":
+        port = int(cfg.get("logger_port", 502) or 502)
+        return ModbusTcpClient(host=host, port=port, slave_id=slave_id, timeout=timeout)
+    if transport == "modbus_rtu_tcp":
+        port = int(cfg.get("logger_port", 502) or 502)
+        return ModbusRtuOverTcpClient(host=host, port=port, slave_id=slave_id, timeout=timeout)
+
+    port = int(cfg.get("logger_port", 8899) or 8899)
+    serial = int(cfg.get("logger_serial", 0) or 0)
+    return SolarmanV5Client(host=host, serial_number=serial, port=port, slave_id=slave_id, timeout=timeout)
 
 
 def get_local_ipv4() -> str | None:
@@ -260,14 +472,47 @@ def get_local_ipv4() -> str | None:
         sock.close()
 
 
-def discover_udp_loggers(timeout: float = 2.0) -> list[dict[str, object]]:
-    """Broadcast the Solarman/Hi-Flying local discovery probe on UDP port 48899."""
-    found: dict[str, dict[str, object]] = {}
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    sock.settimeout(0.4)
+def parse_udp_discovery_reply(
+    text: str,
+    fallback_ip: str,
+    method: str = "udp-48899",
+) -> dict[str, object] | None:
+    """Parse comma-separated Solarman / Hi-Flying UDP 48899 discovery response."""
+    cleaned = text.strip().strip("\r\n\x00")
+    if not cleaned or cleaned in ("WIFIKIT-214028-READ", "HF-A11ASSISTHREAD"):
+        return None
+    parts = [p.strip() for p in cleaned.split(",")]
+    if len(parts) < 2:
+        return None
 
-    probe = b"WIFIKIT-214028-READ"
+    ip = parts[0] or fallback_ip
+    try:
+        ipaddress.IPv4Address(ip)
+    except ValueError:
+        ip = fallback_ip
+
+    mac = parts[1] if len(parts) >= 2 else ""
+    serial: int | None = None
+    model = ""
+    if len(parts) >= 3 and parts[2]:
+        if parts[2].isdigit():
+            serial = int(parts[2])
+        else:
+            model = parts[2]
+
+    return {
+        "ip": ip,
+        "mac": mac,
+        "serial": serial,
+        "model": model,
+        "port": 8899,
+        "method": method,
+    }
+
+
+def discover_udp_loggers(timeout: float = 2.0) -> list[dict[str, object]]:
+    """Broadcast Solarman V5 and Hi-Flying local discovery probes on UDP port 48899."""
+    found: dict[str, dict[str, object]] = {}
     targets = ["255.255.255.255"]
     local_ip = get_local_ipv4()
     if local_ip:
@@ -277,35 +522,46 @@ def discover_udp_loggers(timeout: float = 2.0) -> list[dict[str, object]]:
         except ValueError:
             pass
 
-    try:
-        for target in set(targets):
-            try:
-                sock.sendto(probe, (target, 48899))
-            except OSError:
-                continue
+    per_probe_timeout = max(0.6, timeout / len(UDP_DISCOVERY_PROBES))
+    for probe_bytes, method_label in UDP_DISCOVERY_PROBES:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.settimeout(0.35)
+        try:
+            for target in set(targets):
+                try:
+                    sock.sendto(probe_bytes, (target, 48899))
+                except OSError:
+                    continue
 
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                data, addr = sock.recvfrom(512)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
+            deadline = time.monotonic() + per_probe_timeout
+            while time.monotonic() < deadline:
+                try:
+                    data, addr = sock.recvfrom(512)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
 
-            text = data.decode("ascii", errors="ignore").strip()
-            parts = [p.strip() for p in text.split(",")]
-            if len(parts) >= 3 and parts[2].isdigit():
-                ip = parts[0] or addr[0]
-                found[ip] = {
-                    "ip": ip,
-                    "mac": parts[1],
-                    "serial": int(parts[2]),
-                    "port": 8899,
-                    "method": "udp-48899",
-                }
-    finally:
-        sock.close()
+                text = data.decode("ascii", errors="ignore")
+                parsed = parse_udp_discovery_reply(text, fallback_ip=addr[0], method=method_label)
+                if not parsed:
+                    continue
+                ip = str(parsed["ip"])
+                existing = found.get(ip)
+                if existing is None:
+                    found[ip] = parsed
+                else:
+                    # Prefer preserving a numeric serial if either probe returned one
+                    if existing.get("serial") is None and parsed.get("serial") is not None:
+                        existing["serial"] = parsed["serial"]
+                        existing["method"] = method_label
+                    if not existing.get("mac") and parsed.get("mac"):
+                        existing["mac"] = parsed["mac"]
+                    if not existing.get("model") and parsed.get("model"):
+                        existing["model"] = parsed["model"]
+        finally:
+            sock.close()
 
     return list(found.values())
 
@@ -324,7 +580,7 @@ def _probe_tcp_port(ip: str, port: int, timeout: float) -> str | None:
 
 
 def discover_tcp_loggers(port: int = 8899, timeout: float = 0.3) -> list[dict[str, object]]:
-    """Fast parallel scan of the local /24 subnet for devices listening on TCP port 8899."""
+    """Fast parallel scan of the local /24 subnet for devices listening on TCP port."""
     local_ip = get_local_ipv4()
     if not local_ip:
         return []
@@ -343,6 +599,7 @@ def discover_tcp_loggers(port: int = 8899, timeout: float = 0.3) -> list[dict[st
                         "ip": hit,
                         "mac": "",
                         "serial": None,
+                        "model": "",
                         "port": port,
                         "method": f"tcp-{port}",
                     }
@@ -351,7 +608,7 @@ def discover_tcp_loggers(port: int = 8899, timeout: float = 0.3) -> list[dict[st
 
 
 def discover_loggers(include_tcp_scan: bool = True) -> dict[str, object]:
-    """Run local UDP discovery and optional TCP port 8899 subnet scan."""
+    """Run local multi-probe UDP discovery and optional TCP port 8899 subnet scan."""
     local_ip = get_local_ipv4()
     by_ip: dict[str, dict[str, object]] = {}
 

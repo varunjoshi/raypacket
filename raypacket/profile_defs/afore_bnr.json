@@ -1,0 +1,38 @@
+{
+  "id": "afore_bnr",
+  "order": 50,
+  "name": "Afore BNR / BNT String Inverter",
+  "brand": "Afore",
+  "description": "Afore BNR and BNT single/three-phase string inverters over Solarman V5 holding registers.",
+  "default_function_code": 3,
+  "supports_meter": false,
+  "blocks": [
+    { "start": 0, "count": 32, "function_code": 3, "optional": false }
+  ],
+  "registers": [
+    {
+      "key": "operating_state",
+      "label": "Inverter State",
+      "address": 0,
+      "group": "status",
+      "role": "state",
+      "enum_map": {
+        "0": "Standby",
+        "1": "Checking",
+        "2": "Normal",
+        "3": "Fault"
+      }
+    },
+    { "key": "pv1_voltage", "label": "PV1 Voltage", "address": 3, "unit": "V", "scale": 0.1, "group": "pv", "role": "pv1_v" },
+    { "key": "pv1_current", "label": "PV1 Current", "address": 4, "unit": "A", "scale": 0.1, "group": "pv", "role": "pv1_a" },
+    { "key": "pv2_voltage", "label": "PV2 Voltage", "address": 5, "unit": "V", "scale": 0.1, "group": "pv", "role": "pv2_v" },
+    { "key": "pv2_current", "label": "PV2 Current", "address": 6, "unit": "A", "scale": 0.1, "group": "pv", "role": "pv2_a" },
+    { "key": "ac_output_power", "label": "AC Output Power", "address": 12, "unit": "W", "scale": 1.0, "group": "generation", "role": "power_w" },
+    { "key": "grid_frequency", "label": "Grid Frequency", "address": 14, "unit": "Hz", "scale": 0.01, "group": "grid", "role": "grid_hz" },
+    { "key": "grid_voltage", "label": "Grid Voltage", "address": 15, "unit": "V", "scale": 0.1, "group": "grid", "role": "grid_v" },
+    { "key": "grid_current", "label": "Grid Current", "address": 16, "unit": "A", "scale": 0.1, "group": "grid", "role": "grid_a" },
+    { "key": "daily_generation", "label": "Daily Energy", "address": 24, "unit": "kWh", "scale": 0.01, "group": "generation", "role": "daily_kwh" },
+    { "key": "total_generation", "label": "Total Energy", "address": 25, "unit": "kWh", "scale": 0.1, "size": 2, "group": "generation", "role": "total_kwh" },
+    { "key": "inverter_temp", "label": "Inverter Temp", "address": 29, "unit": "°C", "scale": 0.1, "signed": true, "group": "status", "role": "temp_c" }
+  ]
+}

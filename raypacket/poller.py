@@ -8,13 +8,19 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from .profiles import compute_demo_flow, decode_profile_registers, generate_demo_registers, get_profile
+from .profiles import (
+    compute_demo_flow,
+    decode_profile_registers,
+    detect_profile_from_client,
+    generate_demo_registers,
+    get_profile,
+)
 from .protocol import (
     ProtocolError,
-    SolarmanV5Client,
     build_modbus_read_request,
     build_simulated_v5_reply,
     build_solarman_v5_frame,
+    create_inverter_client,
     unwrap_solarman_v5_reply,
 )
 from .storage import ConfigStore, TelemetryStore
@@ -41,7 +47,13 @@ class TelemetryPoller:
         self._last_frames: list[dict[str, object]] = []
 
     def is_configured(self, cfg: dict[str, object]) -> bool:
-        return bool(str(cfg.get("logger_ip", "")).strip()) and int(cfg.get("logger_serial", 0)) > 0
+        has_ip = bool(str(cfg.get("logger_ip", "")).strip())
+        if not has_ip:
+            return False
+        transport = str(cfg.get("transport", "solarman_v5")).strip().lower()
+        if transport in ("modbus_tcp", "modbus_rtu_tcp"):
+            return True
+        return int(cfg.get("logger_serial", 0) or 0) > 0
 
     def start(self) -> None:
         with self._lock:
@@ -170,7 +182,7 @@ class TelemetryPoller:
         if not demo_mode and not self.is_configured(cfg):
             with self._lock:
                 self._state = "unconfigured"
-                self._last_error = "Configure your logger IP and 10-digit serial in Setup, or enable Demo Mode."
+                self._last_error = "Configure your device connection in Hardware Setup, or enable Demo Mode."
             return {"ok": False, "error": self._last_error}
 
         try:
@@ -217,19 +229,18 @@ class TelemetryPoller:
                     now_local.hour + now_local.minute / 60.0,
                 )
             else:
-                client = SolarmanV5Client(
-                    host=str(cfg["logger_ip"]),
-                    serial_number=int(cfg["logger_serial"]),
-                    port=int(cfg.get("logger_port", 8899)),
-                    slave_id=int(cfg.get("slave_id", 1)),
-                    timeout=float(cfg.get("timeout_seconds", 5.0)),
-                )
+                client = create_inverter_client(cfg)
                 for block in profile.blocks:
-                    result = client.read_registers(
-                        start_register=block.start,
-                        count=block.count,
-                        function_code=block.function_code,
-                    )
+                    try:
+                        result = client.read_registers(
+                            start_register=block.start,
+                            count=block.count,
+                            function_code=block.function_code,
+                        )
+                    except (ProtocolError, OSError):
+                        if block.optional:
+                            continue
+                        raise
                     raw_registers.update(result.registers)
                     total_latency += result.latency_ms
                     frames.append(
@@ -243,6 +254,12 @@ class TelemetryPoller:
                     )
 
             decoded = decode_profile_registers(profile, raw_registers, simulated_flow=simulated_flow)
+            detected_sn = str(decoded["summary"].get("inverter_sn", "")).strip()  # type: ignore[union-attr]
+            if detected_sn and not demo_mode and not str(cfg.get("inverter_sn", "")).strip():
+                try:
+                    self.config_store.update({"inverter_sn": detected_sn})
+                except ValueError:
+                    pass
             reading_id = self.telemetry_store.insert_reading(
                 timestamp=timestamp,
                 profile_id=profile.id,
@@ -303,17 +320,11 @@ class TelemetryPoller:
         if not self.is_configured(cfg):
             return {
                 "ok": False,
-                "error": "Configure logger IP and serial number in Setup before probing live registers.",
+                "error": "Configure connection details in Hardware Setup before probing live registers.",
             }
 
         try:
-            client = SolarmanV5Client(
-                host=str(cfg["logger_ip"]),
-                serial_number=int(cfg["logger_serial"]),
-                port=int(cfg.get("logger_port", 8899)),
-                slave_id=int(cfg.get("slave_id", 1)),
-                timeout=float(cfg.get("timeout_seconds", 5.0)),
-            )
+            client = create_inverter_client(cfg)
             result = client.read_registers(start_register, count, function_code=function_code)
             rows = []
             for addr in range(start_register, start_register + count):
@@ -338,6 +349,43 @@ class TelemetryPoller:
                 "response_hex": result.response_hex,
                 "registers": rows,
             }
+        except (ProtocolError, OSError, ValueError) as err:
+            return {"ok": False, "error": str(err)}
+
+    def detect_profile(self, overrides: dict[str, object] | None = None) -> dict[str, object]:
+        """Auto-detect the connected inverter model and read its hardware serial number."""
+        cfg = self.config_store.get()
+        if overrides:
+            for key in ("transport", "logger_ip", "logger_port", "logger_serial", "slave_id", "timeout_seconds"):
+                if key in overrides and overrides[key] not in (None, ""):
+                    cfg[key] = overrides[key]
+
+        demo_mode = bool(cfg.get("demo_mode", False)) and not str(cfg.get("logger_ip", "")).strip()
+        if demo_mode:
+            profile = get_profile(str(cfg.get("profile_id", "sofar_ktlx")))
+            sim_regs = generate_demo_registers(profile.id, solar_factor=0.65)
+            decoded = decode_profile_registers(profile, sim_regs)
+            inv_sn = str(decoded["summary"].get("inverter_sn", "") or "DEMO-INV-001")  # type: ignore[union-attr]
+            return {
+                "ok": True,
+                "simulated": True,
+                "matched_profile_id": profile.id,
+                "matched_profile_name": profile.name,
+                "confidence": "high",
+                "inverter_sn": inv_sn,
+                "reason": f"Demo Mode active: matched {profile.name} signature registers.",
+                "candidates": [{"profile_id": profile.id, "score": 95, "inverter_sn": inv_sn}],
+            }
+
+        if not self.is_configured(cfg):
+            return {
+                "ok": False,
+                "error": "Enter your device IP (and logger serial for Solarman V5) before running auto-detect.",
+            }
+
+        try:
+            client = create_inverter_client(cfg)
+            return detect_profile_from_client(client)
         except (ProtocolError, OSError, ValueError) as err:
             return {"ok": False, "error": str(err)}
 

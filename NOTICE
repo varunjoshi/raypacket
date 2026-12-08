@@ -1,0 +1,12 @@
+RayPacket Third-Party Attributions and Notices
+
+This project references inverter Modbus register maps, multi-probe UDP discovery
+strings (WIFIKIT-214028-READ and HF-A11ASSISTHREAD), and local read-only transport
+patterns inspired by the open-source community project:
+
+  ha-solarman (https://github.com/davidrapan/ha-solarman)
+  Copyright (c) David Rapan and ha-solarman contributors
+  Licensed under the MIT License.
+
+All register definitions and transport logic in RayPacket have been adapted into
+standalone, zero-dependency, strictly read-only Python and JSON modules.

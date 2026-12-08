@@ -1,0 +1,30 @@
+{
+  "id": "generic_solarman",
+  "order": 99,
+  "name": "Generic Solarman V5 (Holding 0x0000-0x000F)",
+  "brand": "Universal",
+  "description": "Safe starter map reading the first 16 holding registers. Pair with Register Probe to map any inverter.",
+  "default_function_code": 3,
+  "supports_meter": false,
+  "blocks": [
+    { "start": 0, "count": 16, "function_code": 3, "optional": false }
+  ],
+  "registers": [
+    { "key": "reg_0000", "label": "Register 0x0000", "address": 0, "unit": "raw", "group": "general" },
+    { "key": "reg_0001", "label": "Register 0x0001", "address": 1, "unit": "raw", "group": "general" },
+    { "key": "reg_0002", "label": "Register 0x0002", "address": 2, "unit": "raw", "group": "general" },
+    { "key": "reg_0003", "label": "Register 0x0003", "address": 3, "unit": "raw", "group": "general" },
+    { "key": "reg_0004", "label": "Register 0x0004", "address": 4, "unit": "raw", "group": "general" },
+    { "key": "reg_0005", "label": "Register 0x0005", "address": 5, "unit": "raw", "group": "general" },
+    { "key": "reg_0006", "label": "Register 0x0006", "address": 6, "unit": "raw", "group": "general" },
+    { "key": "reg_0007", "label": "Register 0x0007", "address": 7, "unit": "raw", "group": "general" },
+    { "key": "reg_0008", "label": "Register 0x0008", "address": 8, "unit": "raw", "group": "general" },
+    { "key": "reg_0009", "label": "Register 0x0009", "address": 9, "unit": "raw", "group": "general" },
+    { "key": "reg_000a", "label": "Register 0x000A", "address": 10, "unit": "raw", "group": "general" },
+    { "key": "reg_000b", "label": "Register 0x000B", "address": 11, "unit": "raw", "group": "general" },
+    { "key": "reg_000c", "label": "Register 0x000C", "address": 12, "unit": "raw", "group": "general", "role": "power_w" },
+    { "key": "reg_000d", "label": "Register 0x000D", "address": 13, "unit": "raw", "group": "general" },
+    { "key": "reg_000e", "label": "Register 0x000E", "address": 14, "unit": "raw", "group": "general" },
+    { "key": "reg_000f", "label": "Register 0x000F", "address": 15, "unit": "raw", "group": "general" }
+  ]
+}

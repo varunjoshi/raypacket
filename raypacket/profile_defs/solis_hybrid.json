@@ -1,0 +1,49 @@
+{
+  "id": "solis_hybrid",
+  "order": 30,
+  "name": "Solis RHI / S5 / S6 Hybrid",
+  "brand": "Solis (Ginlong)",
+  "description": "Solis RHI, S5-EH1P, and S6-EH1P/3P hybrid inverters using Modbus 0x04 input registers.",
+  "default_function_code": 4,
+  "supports_meter": true,
+  "blocks": [
+    { "start": 33004, "count": 16, "function_code": 4, "optional": true },
+    { "start": 33029, "count": 68, "function_code": 4, "optional": false },
+    { "start": 33130, "count": 50, "function_code": 4, "optional": false }
+  ],
+  "registers": [
+    { "key": "inverter_sn", "label": "Inverter Serial", "address": 33004, "size": 8, "data_type": "ascii", "group": "status", "role": "inverter_sn" },
+    { "key": "total_generation", "label": "Total PV Energy", "address": 33029, "unit": "kWh", "scale": 1.0, "size": 2, "group": "generation", "role": "total_kwh" },
+    { "key": "daily_generation", "label": "Daily PV Energy", "address": 33035, "unit": "kWh", "scale": 0.1, "group": "generation", "role": "daily_kwh" },
+    { "key": "pv1_voltage", "label": "PV1 Voltage", "address": 33049, "unit": "V", "scale": 0.1, "group": "pv", "role": "pv1_v" },
+    { "key": "pv1_current", "label": "PV1 Current", "address": 33050, "unit": "A", "scale": 0.1, "group": "pv", "role": "pv1_a" },
+    { "key": "pv2_voltage", "label": "PV2 Voltage", "address": 33051, "unit": "V", "scale": 0.1, "group": "pv", "role": "pv2_v" },
+    { "key": "pv2_current", "label": "PV2 Current", "address": 33052, "unit": "A", "scale": 0.1, "group": "pv", "role": "pv2_a" },
+    { "key": "grid_voltage", "label": "Grid Voltage", "address": 33073, "unit": "V", "scale": 0.1, "group": "grid", "role": "grid_v" },
+    { "key": "grid_current", "label": "Grid Current", "address": 33076, "unit": "A", "scale": 0.1, "group": "grid", "role": "grid_a" },
+    { "key": "ac_output_power", "label": "AC Output Power", "address": 33079, "unit": "W", "scale": 1.0, "size": 2, "group": "generation", "role": "power_w" },
+    { "key": "inverter_temp", "label": "Inverter Temp", "address": 33093, "unit": "°C", "scale": 0.1, "signed": true, "group": "status", "role": "temp_c" },
+    { "key": "grid_frequency", "label": "Grid Frequency", "address": 33094, "unit": "Hz", "scale": 0.01, "group": "grid", "role": "grid_hz" },
+    {
+      "key": "operating_state",
+      "label": "Inverter State",
+      "address": 33095,
+      "group": "status",
+      "role": "state",
+      "enum_map": {
+        "0": "Waiting",
+        "1": "Open Run",
+        "2": "Soft Run",
+        "3": "Generating",
+        "4": "Grid Off"
+      }
+    },
+    { "key": "grid_power", "label": "Grid Power (+Buy / -Sell)", "address": 33130, "unit": "W", "scale": -1.0, "size": 2, "signed": true, "group": "grid", "role": "grid_power_w" },
+    { "key": "battery_voltage", "label": "Battery Voltage", "address": 33133, "unit": "V", "scale": 0.1, "group": "battery" },
+    { "key": "battery_soc", "label": "Battery SOC", "address": 33139, "unit": "%", "scale": 1.0, "group": "battery" },
+    { "key": "load_power", "label": "Total Load Power", "address": 33147, "unit": "W", "scale": 1.0, "group": "grid", "role": "load_w" },
+    { "key": "daily_purchase", "label": "Daily Grid Purchase", "address": 33171, "unit": "kWh", "scale": 0.1, "group": "grid", "role": "daily_purchase_kwh" },
+    { "key": "daily_feed_in", "label": "Daily Grid Feed-in", "address": 33175, "unit": "kWh", "scale": 0.1, "group": "grid", "role": "daily_feed_in_kwh" },
+    { "key": "daily_consumption", "label": "Daily Consumption", "address": 33179, "unit": "kWh", "scale": 0.1, "group": "grid", "role": "daily_consumption_kwh" }
+  ]
+}

@@ -47,10 +47,10 @@ Most residential solar Wi-Fi data loggers ship telemetry to external vendor clou
 
 ## Key Features
 
-* **Strictly Read-Only Protocol:** Enforces Modbus RTU function codes `0x03` (Holding Registers) and `0x04` (Input Registers) at the protocol layer. Write commands are rejected by design.
-* **Zero Runtime Dependencies:** Backend runs on the Python 3 standard library (`socket`, `struct`, `sqlite3`, `http.server`) and serves a pre-built offline web bundle. Works on Windows, Linux, macOS, Raspberry Pi, and Termux.
-* **Automatic LAN Discovery:** Finds Solarman V5 loggers on your Wi-Fi via `UDP 48899` broadcast (`WIFIKIT-214028-READ`) plus a fast parallel `TCP 8899` local subnet probe.
-* **Universal Inverter Support:** Built-in register maps for major Solarman-compatible inverters plus a live **Register Probe** and raw Solarman V5 TX/RX hex frame viewer to map any inverter model.
+* **Strictly Read-Only Multi-Transport Protocol:** Supports **Solarman V5** (TCP `8899`), **Modbus TCP** (TCP `502`), and **Modbus RTU over TCP** (RS485 bridges like Waveshare or Elfin EW11). Enforces Modbus function codes `0x03` and `0x04` at the protocol layer; write commands are rejected by design.
+* **Zero Runtime Dependencies:** Backend runs on the Python 3 standard library (`socket`, `struct`, `sqlite3`, `json`, `http.server`) and serves a pre-built offline web bundle. Works on Windows, Linux, macOS, Raspberry Pi, and Termux.
+* **Multi-Probe LAN Discovery:** Finds loggers on your Wi-Fi via `UDP 48899` dual broadcasts (`WIFIKIT-214028-READ` and `HF-A11ASSISTHREAD`) plus a fast parallel `TCP 8899` local subnet probe.
+* **JSON Inverter Profiles & Auto-Detection:** Built-in JSON register maps under `raypacket/profile_defs/` with automatic inverter signature detection, automatic hardware Inverter SN decoding, request coalescing, and a live **Register Probe** for custom models.
 * **Precision Electrical Analytics:** Live DC-to-AC conversion efficiency, PV1/PV2 string split, trapezoidal energy integration (`∫ P dt`), distribution statistics (`Min`, `P50`, `Mean`, `P90`, `P95`, `P99`, `Max`, `σ`), grid voltage/frequency excursion tracking, sampling completeness, and offline sun-position / clear-sky modeling.
 * **Live Power Flow Diagram:** Animated topology showing Total PV, Inverter (center), Grid (top, bidirectional feed-in and purchase), and Total Load (bottom), paired with Daily Production, Daily Purchase, Daily Feed-in, and Daily Consumption counters.
 * **Flexible Reports & Operation Stats:** Filter `Day`, `Month`, `Year`, `Total`, and custom `From -> To` date cycles across Solar Power, Consumption Power, Feed-in Power, and Purchasing Power, plus Running Days, Total Production (`MWh`), CO2 Reduction, and Equivalent Trees Planted.
@@ -64,9 +64,13 @@ Most residential solar Wi-Fi data loggers ship telemetry to external vendor clou
 
 | Profile ID | Inverter Family | Modbus Function | Core Metrics |
 | --- | --- | --- | --- |
-| `sofar_ktlx` | Sofar Solar KTL-X / G3 (3.3K to 12K) | `0x03` Holding | PV1/PV2 V/A/W, AC Output, Grid V/Hz/A, Daily & Total kWh, Temp, State |
-| `deye_sunsynk` | Deye / Sunsynk Hybrid (1-ph / 3-ph) | `0x03` Holding | PV1/PV2 W, Battery SOC/V/W, Grid & Load W, Grid V/Hz, Daily & Total kWh, Temp |
+| `sofar_ktlx` | Sofar Solar KTL-X / G3 (3.3K to 12K) | `0x03` Holding | PV1/PV2 V/A/W, AC Output, Grid V/Hz/A, Fault Flags, Daily & Total kWh, Temp, Inverter SN |
+| `sofar_hyd` | Sofar Solar HYD-EP / G3 Hybrid | `0x03` Holding | PV1/PV2 V/A/W, AC/Grid/Load W, Daily Buy/Sell/Consumption, Total kWh, Temp, Inverter SN |
+| `deye_sunsynk` | Deye / Sunsynk 1-Phase Hybrid | `0x03` Holding | PV1/PV2 W, Battery SOC/V/W, Grid & Load W, Grid V/Hz, Daily & Total kWh, Temp, Inverter SN |
+| `deye_sunsynk_3p` | Deye / Sunsynk 3-Phase Hybrid | `0x03` Holding | PV1/PV2 W, Battery SOC/V/W, Grid & Load W, Grid V/Hz, Daily & Total kWh, Temp, Inverter SN |
+| `solis_hybrid` | Solis RHI / S5 / S6 Hybrid | `0x04` Input | PV1/PV2 V/A, AC/Grid/Load W, Battery SOC/V, Daily Buy/Sell/Consumption, Temp, Inverter SN |
 | `growatt_min_spf` | Growatt MIN / TL-X | `0x04` Input | PV1/PV2 V/A, AC Output, Grid V/Hz, Daily & Total kWh, Temp, State |
+| `afore_bnr` | Afore BNR / BNT String | `0x03` Holding | PV1/PV2 V/A, AC Output, Grid V/Hz/A, Daily & Total kWh, Temp, State |
 | `generic_solarman` | Any Solarman V5 Logger | `0x03` Holding | Starter 16-register map; pair with **Register Probe** to map custom registers |
 
 ---
