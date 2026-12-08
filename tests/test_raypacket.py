@@ -249,9 +249,16 @@ class ArchiveAndApiTests(unittest.TestCase):
             base = f"http://127.0.0.1:{port}"
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             try:
-                health = json.loads(opener.open(f"{base}/api/health").read())
+                health_resp = opener.open(f"{base}/api/health")
+                self.assertEqual(health_resp.headers.get("Access-Control-Allow-Origin"), "*")
+                health = json.loads(health_resp.read())
                 self.assertEqual(health["status"], "ok")
                 self.assertEqual(health["app"], "RayPacket")
+
+                opt_req = urllib.request.Request(f"{base}/api/status", method="OPTIONS")
+                with opener.open(opt_req) as opt_resp:
+                    self.assertEqual(opt_resp.status, 204)
+                    self.assertEqual(opt_resp.headers.get("Access-Control-Allow-Origin"), "*")
 
                 html = opener.open(f"{base}/").read().decode("utf-8")
                 self.assertIn("RayPacket", html)

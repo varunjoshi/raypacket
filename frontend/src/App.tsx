@@ -42,6 +42,7 @@ import {
   Tag,
   ThemeProvider,
 } from "@openuidev/react-ui";
+import { apiUrl, getNativePlatform, getSavedServerUrl, isNativeApp, normalizeServerUrl, saveServerUrl } from "./apiBase";
 import { InteractiveChart } from "./components/InteractiveChart";
 import { PowerFlowDiagram } from "./components/PowerFlowDiagram";
 import { raypacketDarkTheme, raypacketLightTheme } from "./theme";
@@ -61,7 +62,7 @@ type ReportMode = "day" | "month" | "year" | "total" | "custom";
 type ParamKey = "solar" | "consumption" | "feed_in" | "purchase";
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
@@ -95,6 +96,13 @@ function daysAgoIso(days: number): string {
 }
 
 export default function App() {
+  const nativeApp = isNativeApp();
+  const [serverUrl, setServerUrl] = useState<string>(() => getSavedServerUrl());
+  const [serverInput, setServerInput] = useState<string>(() => getSavedServerUrl() || "http://192.168.1.50:8080");
+  const [showServerConnect, setShowServerConnect] = useState<boolean>(() => nativeApp && !getSavedServerUrl());
+  const [serverConnecting, setServerConnecting] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+
   const [theme, setTheme] = useState<"light" | "dark">(() =>
     localStorage.getItem("raypacket_theme") === "dark" ? "dark" : "light"
   );
@@ -192,10 +200,40 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (showServerConnect) return;
     refreshAll(false);
     const id = window.setInterval(() => refreshAll(false), 5000);
     return () => window.clearInterval(id);
-  }, [refreshAll]);
+  }, [refreshAll, showServerConnect]);
+
+  async function handleConnectServer(ev: React.FormEvent) {
+    ev.preventDefault();
+    const target = normalizeServerUrl(serverInput);
+    if (!target) {
+      setServerError("Enter your RayPacket server URL (for example http://192.168.1.50:8080).");
+      return;
+    }
+    setServerConnecting(true);
+    setServerError(null);
+    try {
+      const res = await fetch(`${target}/api/health`, { method: "GET" });
+      if (!res.ok) throw new Error(`Server returned HTTP ${res.status}.`);
+      const health = (await res.json()) as { app?: string; version?: string };
+      if (health.app !== "RayPacket") {
+        throw new Error("Host responded, but it is not a RayPacket server.");
+      }
+      const saved = saveServerUrl(target);
+      setServerUrl(saved);
+      setShowServerConnect(false);
+      await refreshAll(true);
+    } catch (err) {
+      setServerError(
+        `Could not reach ${target}. Make sure your phone is on the same Wi-Fi and RayPacket is running. (${(err as Error).message})`
+      );
+    } finally {
+      setServerConnecting(false);
+    }
+  }
 
   const cfg = status?.config;
   const poller = status?.poller;
@@ -547,6 +585,61 @@ export default function App() {
     return { val: kg.toFixed(1), unit: "kg" };
   }, [operation]);
 
+  if (showServerConnect) {
+    return (
+      <ThemeProvider mode={theme} lightTheme={raypacketLightTheme} darkTheme={raypacketDarkTheme}>
+        <div className="hv-connect-shell">
+          <Card variant="card" width="full" className="hv-connect-card">
+            <div className="hv-connect-head">
+              <img src="/logo.png" alt="RayPacket" className="hv-connect-logo" />
+              <div>
+                <h1 className="hv-connect-title">RayPacket</h1>
+                <p className="hv-hint">
+                  Connect your {getNativePlatform() === "ios" ? "iOS" : "Android"} companion app to your local RayPacket server.
+                </p>
+              </div>
+            </div>
+
+            <form className="hv-connect-form" onSubmit={handleConnectServer}>
+              <div className="hv-field">
+                <Label htmlFor="rp-server-url">Local RayPacket Server URL</Label>
+                <Input
+                  id="rp-server-url"
+                  size="small"
+                  placeholder="http://192.168.1.50:8080"
+                  value={serverInput}
+                  onChange={(e) => setServerInput(e.target.value)}
+                />
+                <span className="hv-hint">
+                  Run <code>python app.py</code> or Docker on your home PC or Raspberry Pi, then enter its LAN IP and port.
+                </span>
+              </div>
+
+              {serverError && <Callout variant="danger" description={serverError} />}
+
+              <div className="hv-actions-row">
+                <Button type="submit" variant="primary" size="small" disabled={serverConnecting} style={{ width: "100%" }}>
+                  {serverConnecting ? "Testing Connection..." : "Test & Connect"}
+                </Button>
+                {serverUrl && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="small"
+                    style={{ width: "100%" }}
+                    onClick={() => setShowServerConnect(false)}
+                  >
+                    Cancel
+                  </Button>
+                )}
+              </div>
+            </form>
+          </Card>
+        </div>
+      </ThemeProvider>
+    );
+  }
+
   return (
     <ThemeProvider mode={theme} lightTheme={raypacketLightTheme} darkTheme={raypacketDarkTheme}>
       <div className="hv-shell">
@@ -624,6 +717,21 @@ export default function App() {
                   onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
                 />
               </div>
+              {nativeApp && (
+                <Button
+                  variant="secondary"
+                  size="small"
+                  iconLeft={<Wifi size={13} />}
+                  style={{ width: "100%" }}
+                  onClick={() => {
+                    setServerInput(serverUrl || "http://192.168.1.50:8080");
+                    setServerError(null);
+                    setShowServerConnect(true);
+                  }}
+                >
+                  Change Server
+                </Button>
+              )}
             </div>
           </div>
         </aside>
@@ -1515,7 +1623,9 @@ export default function App() {
                       size="small"
                       iconLeft={<Download size={14} />}
                       onClick={() => {
-                        window.location.href = `/api/export.csv?range=${encodeURIComponent(expRange)}&granularity=${encodeURIComponent(expGran)}`;
+                        window.location.href = apiUrl(
+                          `/api/export.csv?range=${encodeURIComponent(expRange)}&granularity=${encodeURIComponent(expGran)}`
+                        );
                       }}
                     >
                       Download CSV
@@ -1525,7 +1635,7 @@ export default function App() {
                       size="small"
                       iconLeft={<Download size={14} />}
                       onClick={() => {
-                        window.location.href = `/api/export.ndjson?range=${encodeURIComponent(expRange)}`;
+                        window.location.href = apiUrl(`/api/export.ndjson?range=${encodeURIComponent(expRange)}`);
                       }}
                     >
                       Download NDJSON
@@ -1535,7 +1645,7 @@ export default function App() {
                       size="small"
                       iconLeft={<Database size={14} />}
                       onClick={() => {
-                        window.location.href = "/api/backup.db";
+                        window.location.href = apiUrl("/api/backup.db");
                       }}
                     >
                       Full Backup (.db)

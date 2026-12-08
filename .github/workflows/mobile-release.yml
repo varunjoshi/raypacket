@@ -1,0 +1,138 @@
+name: Mobile Apps (Android APK & iOS IPA)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses || true
+
+      - name: Build web UI bundle
+        run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+
+      - name: Sync Capacitor Android project
+        working-directory: frontend
+        run: npx cap sync android
+
+      - name: Assemble installable Android APK
+        working-directory: frontend/android
+        run: |
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Package Android APK artifact
+        run: |
+          mkdir -p dist-mobile
+          cp frontend/android/app/build/outputs/apk/debug/app-debug.apk dist-mobile/raypacket-android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raypacket-android-apk
+          path: dist-mobile/raypacket-android.apk
+          retention-days: 30
+
+  build-ios:
+    name: Build iOS IPA (Unsigned)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build web UI bundle
+        run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+
+      - name: Sync Capacitor iOS project
+        working-directory: frontend
+        run: npx cap sync ios
+
+      - name: Build unsigned iOS app bundle
+        working-directory: frontend/ios/App
+        run: |
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist-mobile/Payload
+          cp -R frontend/ios/App/build/Build/Products/Release-iphoneos/App.app dist-mobile/Payload/App.app
+          cd dist-mobile
+          zip -qry raypacket-ios-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raypacket-ios-ipa
+          path: dist-mobile/raypacket-ios-unsigned.ipa
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-android, build-ios]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release with APK & IPA
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/raypacket-android.apk
+            release-assets/raypacket-ios-unsigned.ipa
+          body: |
+            ## RayPacket Mobile Companion Apps
+
+            Connect directly to your local RayPacket server (`http://<YOUR_LAN_IP>:8080`) over home Wi-Fi with zero cloud dependency.
+
+            ### Android (`raypacket-android.apk`)
+            1. Download `raypacket-android.apk` onto your Android device and tap to install (allow installing unknown apps if prompted).
+            2. Open RayPacket and enter your local RayPacket server address (for example `http://192.168.1.50:8080`).
+
+            ### iOS (`raypacket-ios-unsigned.ipa` or Safari PWA)
+            - **Sideload IPA:** Download `raypacket-ios-unsigned.ipa` and install using AltStore, SideStore, Sideloadly, or your own Apple Developer signing profile in Xcode.
+            - **Zero-sideload PWA:** Open `http://<YOUR_LAN_IP>:8080` in Safari on iPhone or iPad, tap **Share -> Add to Home Screen**, and launch RayPacket full-screen with its native icon.

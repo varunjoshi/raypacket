@@ -114,6 +114,24 @@ sudo systemctl enable --now raypacket
 
 ---
 
+## Mobile Apps (Android APK, iOS IPA & PWA)
+
+RayPacket ships native **Android** and **iOS** companion apps (built with Capacitor under `frontend/android` and `frontend/ios`) plus an installable **Progressive Web App (PWA)**:
+
+- **Download Pre-Built Releases:** Grab `raypacket-android.apk` and `raypacket-ios-unsigned.ipa` directly from [GitHub Releases](https://github.com/varunjoshi/raypacket/releases).
+- **Android:** Install `raypacket-android.apk` directly on your phone, open RayPacket, and enter your local server address (for example `http://192.168.1.50:8080`).
+- **iOS:** Install `raypacket-ios-unsigned.ipa` with AltStore, SideStore, Sideloadly, or Xcode signing. Or open `http://<YOUR_LAN_IP>:8080` in Safari and tap **Share -> Add to Home Screen** to install the full-screen PWA without sideloading.
+- **Build Locally:**
+  ```bash
+  npm ci --prefix frontend
+  npm run build --prefix frontend
+  npx --prefix frontend cap sync
+  # Android Studio: npx --prefix frontend cap open android
+  # Xcode (macOS):  npx --prefix frontend cap open ios
+  ```
+
+---
+
 ## Configuration Options
 
 | CLI Flag | Environment Variable | Default | Description |

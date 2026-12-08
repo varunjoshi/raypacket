@@ -72,6 +72,51 @@ code {
   min-height: 100vh;
   background: var(--hv-bg);
   color: var(--hv-ink);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.hv-connect-shell {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(1.5rem + env(safe-area-inset-top, 0px)) 1rem calc(1.5rem + env(safe-area-inset-bottom, 0px));
+  background: var(--hv-bg);
+  color: var(--hv-ink);
+}
+
+.hv-connect-card {
+  max-width: 440px;
+  padding: 1.35rem !important;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.hv-connect-head {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.hv-connect-logo {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+}
+
+.hv-connect-title {
+  margin: 0 0 0.2rem;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.hv-connect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
 }
 
 .hv-rail {
