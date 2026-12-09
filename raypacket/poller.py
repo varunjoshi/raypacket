@@ -45,6 +45,7 @@ class TelemetryPoller:
         self._last_latency_ms: float | None = None
         self._consecutive_errors = 0
         self._last_frames: list[dict[str, object]] = []
+        self._skipped_optional_blocks: set[tuple[str, str, int, int]] = set()
 
     def is_configured(self, cfg: dict[str, object]) -> bool:
         has_ip = bool(str(cfg.get("logger_ip", "")).strip())
@@ -230,15 +231,42 @@ class TelemetryPoller:
                 )
             else:
                 client = create_inverter_client(cfg)
-                for block in profile.blocks:
+                host_key = str(cfg.get("logger_ip", "")).strip()
+                known_inv_sn = bool(str(cfg.get("inverter_sn", "")).strip())
+                block_regs_by_span = [
+                    [
+                        r
+                        for r in profile.registers
+                        if block.start <= r.address < (block.start + block.count)
+                    ]
+                    for block in profile.blocks
+                ]
+
+                sent_any_block = False
+                for idx, block in enumerate(profile.blocks):
+                    opt_key = (host_key, profile.id, block.function_code, block.start)
+                    if block.optional:
+                        if opt_key in self._skipped_optional_blocks:
+                            continue
+                        b_regs = block_regs_by_span[idx]
+                        if known_inv_sn and b_regs and all(r.role == "inverter_sn" for r in b_regs):
+                            continue
+
+                    if sent_any_block:
+                        # Small RS485 / Wi-Fi stick turnaround pause between multi-block reads
+                        time.sleep(0.2)
+
                     try:
                         result = client.read_registers(
                             start_register=block.start,
                             count=block.count,
                             function_code=block.function_code,
                         )
+                        sent_any_block = True
                     except (ProtocolError, OSError):
                         if block.optional:
+                            # Remember unsupported optional block so we stop opening extra TCP sockets on every poll
+                            self._skipped_optional_blocks.add(opt_key)
                             continue
                         raise
                     raw_registers.update(result.registers)
@@ -286,10 +314,12 @@ class TelemetryPoller:
             }
         except (ProtocolError, OSError, ValueError) as err:
             with self._lock:
-                self._state = "error"
-                self._last_poll_at = timestamp
-                self._last_error = str(err)
                 self._consecutive_errors += 1
+                self._last_error = str(err)
+                # Keep "connected" state across a single transient Wi-Fi stick collision; escalate on 2+ failures
+                if self._state != "connected" or self._consecutive_errors >= 2:
+                    self._state = "error"
+                    self._last_poll_at = timestamp
             return {"ok": False, "error": str(err)}
 
     def probe_registers(self, start_register: int, count: int, function_code: int = 0x03) -> dict[str, object]:

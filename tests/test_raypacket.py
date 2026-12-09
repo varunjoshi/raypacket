@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import socket
 import sqlite3
+import struct
 import tempfile
 import threading
 import unittest
@@ -343,6 +345,100 @@ class ArchiveAndApiTests(unittest.TestCase):
                 poller.stop()
                 server.shutdown()
                 server.server_close()
+
+    def test_open_pv1_bleed_3phase_and_optional_block_caching(self) -> None:
+        # 1. Verify open PV1 terminal capacitive bleed (86.6V, 0.02A) stays 0.0W when hardware pv1_power (0x000A) is 0
+        sofar = get_profile("sofar_ktlx")
+        raw = generate_demo_registers("sofar_ktlx", solar_factor=0.75)
+        raw[0x0006] = 866   # 86.6 V
+        raw[0x0007] = 2     # 0.02 A
+        raw[0x000A] = 0     # 0 W explicitly reported by inverter
+        decoded = decode_profile_registers(sofar, raw)
+        self.assertEqual(decoded["summary"]["pv1_w"], 0.0)
+        self.assertGreater(decoded["summary"]["pv2_w"], 1000.0)
+
+        # Verify L1, L2, L3 3-phase grid metrics are all decoded from the 28-register block
+        metric_keys = {m["key"] for m in decoded["metrics"]}
+        self.assertTrue({"grid_voltage", "grid_current", "grid_voltage_l2", "grid_current_l2", "grid_voltage_l3", "grid_current_l3"}.issubset(metric_keys))
+
+        # Meanwhile profiles without dedicated pv1_w (Growatt) still derive pv1_w = V * I
+        growatt = get_profile("growatt_min_spf")
+        g_decoded = decode_profile_registers(growatt, generate_demo_registers("growatt_min_spf", solar_factor=0.7))
+        self.assertGreater(g_decoded["summary"]["pv1_w"], 500.0)
+
+        # 2. Verify transient TCP reset retry + caching of unsupported optional block (0x2002)
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        port = srv.getsockname()[1]
+        conn_log: list[int] = []
+        dropped_first = {"done": False}
+        stop_flag = {"stop": False}
+
+        def _mock_stick() -> None:
+            srv.settimeout(0.3)
+            while not stop_flag["stop"]:
+                try:
+                    c, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with c:
+                    req = c.recv(1024)
+                    if len(req) < 34:
+                        continue
+                    start_addr = struct.unpack(">H", req[28:30])[0]
+                    conn_log.append(start_addr)
+                    if not dropped_first["done"]:
+                        dropped_first["done"] = True
+                        # Simulate transient Wi-Fi stick reset (empty reply)
+                        continue
+                    if start_addr == 8194:
+                        # Simulate Modbus exception 0x02 (Illegal Data Address) on optional SN block
+                        exc_pdu = bytes([1, 0x83, 0x02])
+                        modbus_err = exc_pdu + struct.pack("<H", modbus_crc16(exc_pdu))
+                        v5_payload = struct.pack("<BBIII", 0x02, 0x01, 0, 0, 0) + modbus_err
+                        v5_hdr = struct.pack("<HHHI", len(v5_payload), 0x1510, 1, 1234567890)
+                        body = v5_hdr + v5_payload
+                        c.sendall(b"\xa5" + body + bytes([sum(body) & 0xFF, 0x15]))
+                    else:
+                        vals = [raw.get(i, 0) for i in range(28)]
+                        c.sendall(build_simulated_v5_reply(1234567890, vals, slave_id=1, function_code=0x03))
+
+        t = threading.Thread(target=_mock_stick, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp)
+                cfg = ConfigStore(p / "config.json")
+                cfg.update(
+                    {
+                        "logger_ip": "127.0.0.1",
+                        "logger_port": port,
+                        "logger_serial": 1234567890,
+                        "profile_id": "sofar_ktlx",
+                        "timeout_seconds": 1.5,
+                        "demo_mode": False,
+                    }
+                )
+                store = TelemetryStore(p / "rp.db")
+                poller = TelemetryPoller(cfg, store)
+
+                # Poll 1: recovers from transient drop on 0x0000, tries 0x2002 (fails + caches skip)
+                r1 = poller.poll_once()
+                self.assertTrue(r1["ok"])
+                self.assertIn(8194, conn_log)
+
+                # Poll 2: must ONLY query 0x0000 (1 single TCP connection, 8194 skipped from cache!)
+                conn_log.clear()
+                r2 = poller.poll_once()
+                self.assertTrue(r2["ok"])
+                self.assertEqual(conn_log, [0])
+        finally:
+            stop_flag["stop"] = True
+            srv.close()
+            t.join(timeout=1.5)
 
 
 if __name__ == "__main__":

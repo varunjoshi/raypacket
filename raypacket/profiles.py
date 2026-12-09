@@ -297,6 +297,7 @@ def decode_profile_registers(
     }
 
     grid_signed_w: float | None = None
+    seen_roles: set[str] = set()
 
     for reg in profile.registers:
         if reg.address not in raw_registers:
@@ -353,6 +354,9 @@ def decode_profile_registers(
             }
         )
 
+        if reg.role:
+            seen_roles.add(reg.role)
+
         if reg.role == "state":
             summary["state"] = str(display_val)
         elif reg.role == "grid_power_w" and isinstance(display_val, (int, float)):
@@ -360,10 +364,10 @@ def decode_profile_registers(
         elif reg.role in summary and isinstance(display_val, (int, float)):
             summary[reg.role] = float(display_val)
 
-    # Derive PV string power from V * A if the profile lacks dedicated PV power registers
-    if float(summary["pv1_w"]) == 0.0 and float(summary["pv1_v"]) > 0 and float(summary["pv1_a"]) > 0:
+    # Derive PV string power from V * A ONLY if the profile lacks dedicated PV power registers
+    if "pv1_w" not in seen_roles and float(summary["pv1_v"]) > 0 and float(summary["pv1_a"]) > 0:
         summary["pv1_w"] = round(float(summary["pv1_v"]) * float(summary["pv1_a"]), 1)
-    if float(summary["pv2_w"]) == 0.0 and float(summary["pv2_v"]) > 0 and float(summary["pv2_a"]) > 0:
+    if "pv2_w" not in seen_roles and float(summary["pv2_v"]) > 0 and float(summary["pv2_a"]) > 0:
         summary["pv2_w"] = round(float(summary["pv2_v"]) * float(summary["pv2_a"]), 1)
 
     dc_total = round(float(summary["pv1_w"]) + float(summary["pv2_w"]), 1)
@@ -759,8 +763,8 @@ def generate_demo_registers(
             29: temp_c * 10,
         }
 
-    # Default: sofar_ktlx & generic_solarman
-    grid_i = int(round((ac_w / max(grid_v / 10.0, 200.0)) * 100))
+    # Default: sofar_ktlx & generic_solarman (3-phase balanced L1/L2/L3)
+    grid_i_3p = int(round((ac_w / max(3.0 * (grid_v / 10.0), 600.0)) * 100))
     regs = {
         0x0000: 2 if factor > 0.02 else 0,
         0x0001: 0,
@@ -773,7 +777,11 @@ def generate_demo_registers(
         0x000C: int(round(ac_w / 10.0)),
         0x000E: grid_hz,
         0x000F: grid_v,
-        0x0010: grid_i,
+        0x0010: grid_i_3p,
+        0x0011: grid_v + 4,
+        0x0012: grid_i_3p,
+        0x0013: grid_v - 3,
+        0x0014: grid_i_3p,
         0x0015: (total_kwh >> 16) & 0xFFFF,
         0x0016: total_kwh & 0xFFFF,
         0x0019: daily_kwh_100,

@@ -249,20 +249,61 @@ def _unpack_register_words(start_register: int, reg_bytes: bytes) -> dict[int, i
     return words
 
 
-def _tcp_exchange(host: str, port: int, timeout: float, payload: bytes) -> tuple[bytes, float]:
-    t0 = time.perf_counter()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(timeout)
-    try:
-        sock.connect((host, port))
-        sock.sendall(payload)
-        raw_reply = sock.recv(2048)
-    finally:
-        sock.close()
-    latency_ms = round((time.perf_counter() - t0) * 1000, 1)
-    if not raw_reply:
-        raise ProtocolError("Device closed the TCP connection without sending a reply.")
-    return raw_reply, latency_ms
+def _tcp_exchange(
+    host: str,
+    port: int,
+    timeout: float,
+    payload: bytes,
+    retries: int = 1,
+    retry_delay: float = 1.2,
+) -> tuple[bytes, float]:
+    """Send a read-only request over TCP and retry once on transient Wi-Fi stick resets/timeouts."""
+    last_err: Exception | None = None
+    attempts = max(1, retries + 1)
+
+    for attempt in range(attempts):
+        if attempt > 0:
+            time.sleep(retry_delay)
+        t0 = time.perf_counter()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        try:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            sock.connect((host, port))
+            sock.sendall(payload)
+            chunks = bytearray()
+            first = sock.recv(2048)
+            if first:
+                chunks.extend(first)
+                # If a Solarman V5 frame (0xA5 ... 0x15) arrived split across TCP segments, read remainder briefly
+                if chunks[0] == 0xA5 and len(chunks) >= 3:
+                    expected_total = 13 + struct.unpack("<H", chunks[1:3])[0]
+                    if len(chunks) < expected_total:
+                        sock.settimeout(min(1.0, timeout))
+                        while len(chunks) < expected_total:
+                            try:
+                                more = sock.recv(2048)
+                            except socket.timeout:
+                                break
+                            if not more:
+                                break
+                            chunks.extend(more)
+            latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+            if not chunks:
+                raise ProtocolError("Device closed the TCP connection without sending a reply.")
+            return bytes(chunks), latency_ms
+        except (OSError, ProtocolError) as err:
+            last_err = err
+            continue
+        finally:
+            sock.close()
+
+    if last_err is not None:
+        raise last_err
+    raise ProtocolError("TCP exchange failed.")
 
 
 def _tcp_reachability(host: str, port: int, timeout: float) -> dict[str, object]:
