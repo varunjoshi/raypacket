@@ -17,6 +17,21 @@ Read live power, DC string balance, grid quality, and energy history directly fr
 
 ---
 
+## Dashboard Preview
+
+Explore live power and energy trends alongside grid voltage history in RayPacket's local dashboard.
+
+<p align="center">
+  <img src="power-graph.png" alt="RayPacket dashboard showing solar and consumption power over time" width="49%" />
+  <img src="grid-V-graph.png" alt="RayPacket dashboard showing grid voltage over time" width="49%" />
+</p>
+
+<p align="center">
+  <em>Solar and consumption power</em> &nbsp;·&nbsp; <em>Grid voltage</em>
+</p>
+
+---
+
 ## Why RayPacket?
 
 Most residential solar Wi-Fi data loggers ship telemetry to external vendor cloud servers before your phone app ever sees it. If the cloud goes down, throttles polling, or discontinues support, you lose live visibility and ownership of your own generation history.
