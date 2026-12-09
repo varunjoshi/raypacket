@@ -565,14 +565,14 @@ export default function App() {
     await refreshAll(false);
   }
 
-  const navItems: { id: ViewId; label: string; icon: React.ReactNode }[] = [
-    { id: "overview", label: "Overview", icon: <Activity size={16} /> },
-    { id: "reports", label: "Reports", icon: <FileText size={16} /> },
-    { id: "devices", label: "Devices", icon: <Cpu size={16} /> },
-    { id: "analytics", label: "Analytics", icon: <BarChart3 size={16} /> },
-    { id: "archive", label: "Archive & Export", icon: <Database size={16} /> },
-    { id: "probe", label: "Register Probe", icon: <Terminal size={16} /> },
-    { id: "setup", label: "Hardware Setup", icon: <Settings size={16} /> },
+  const navItems: { id: ViewId; label: string; shortLabel: string; icon: React.ReactNode }[] = [
+    { id: "overview", label: "Overview", shortLabel: "Home", icon: <Activity size={16} /> },
+    { id: "reports", label: "Reports", shortLabel: "Reports", icon: <FileText size={16} /> },
+    { id: "devices", label: "Devices", shortLabel: "Devices", icon: <Cpu size={16} /> },
+    { id: "analytics", label: "Analytics", shortLabel: "Analytics", icon: <BarChart3 size={16} /> },
+    { id: "archive", label: "Archive & Export", shortLabel: "Archive", icon: <Database size={16} /> },
+    { id: "probe", label: "Register Probe", shortLabel: "Probe", icon: <Terminal size={16} /> },
+    { id: "setup", label: "Hardware Setup", shortLabel: "Setup", icon: <Settings size={16} /> },
   ];
 
   const chartPalette = theme === "dark" ? ["#f59e0b", "#60a5fa"] : ["#c2410c", "#1d4ed8"];
@@ -2230,6 +2230,22 @@ export default function App() {
             </>
           )}
         </main>
+
+        <nav className="hv-mobile-nav" aria-label="Primary navigation">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={view === item.id}
+              className={`hv-mobile-nav-btn${view === item.id ? " active" : ""}`}
+              onClick={() => setView(item.id)}
+            >
+              <span className="hv-mobile-nav-icon">{item.icon}</span>
+              <span className="hv-mobile-nav-label">{item.shortLabel}</span>
+            </button>
+          ))}
+        </nav>
       </div>
     </ThemeProvider>
   );
