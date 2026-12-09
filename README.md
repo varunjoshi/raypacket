@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.png" alt="RayPacket Logo" width="96" height="96" />
+<img src="assets/RayPacket-newlogo.png" alt="RayPacket Logo" width="96" height="96" />
 
 # RayPacket
 
